@@ -6780,6 +6780,13 @@ void EditorNode::_immediate_dialog_confirmed() {
 	immediate_dialog_confirmed = true;
 }
 bool EditorNode::immediate_confirmation_dialog(const String &p_text, const String &p_ok_text, const String &p_cancel_text, uint32_t p_wrap_width) {
+	// neo: with no window nobody can answer, and the loop below would never end.
+	// Take the cancel branch and say so.
+	if (!DisplayServer::get_singleton()->window_can_draw()) {
+		WARN_PRINT(vformat("Dialog skipped in headless mode, answered \"%s\": %s", p_cancel_text, p_text));
+		return false;
+	}
+
 	ConfirmationDialog *cd = memnew(ConfirmationDialog);
 	cd->set_flag(Window::FLAG_RESIZE_DISABLED, true);
 	cd->set_text(p_text);

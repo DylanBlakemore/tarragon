@@ -1,0 +1,1206 @@
+/**************************************************************************/
+/*  neo_owner.cpp                                                         */
+/**************************************************************************/
+/*  neogodot: agent-first fork of Godot Engine.                           */
+/**************************************************************************/
+
+#include "neo_owner.h"
+
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
+#include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
+#include "core/object/script_language.h"
+#include "core/os/os.h"
+#include "core/variant/variant_parser.h"
+#include "editor/docks/filesystem_dock.h"
+#include "editor/editor_node.h"
+#include "editor/file_system/editor_file_system.h"
+#include "main/main.h"
+#include "scene/gui/tree.h"
+#include "scene/main/scene_tree.h"
+#include "servers/display/display_server.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+// Quiet time after the last file event before an unrequested scan starts, and the
+// longest a steady stream of events may postpone it.
+static const uint64_t DEBOUNCE_MSEC = 60;
+static const uint64_t MAX_DEBOUNCE_MSEC = 400;
+// How long a sync waits for its flush marker to come back from the watcher.
+static const uint64_t FLUSH_TIMEOUT_MSEC = 2000;
+static const uint64_t DEFAULT_SYNC_TIMEOUT_MSEC = 10 * 60 * 1000;
+// Scan interval when the platform has no native watcher.
+static const uint64_t POLL_INTERVAL_MSEC = 1000;
+// Script validation time per frame, so the server stays responsive during a check.
+static const uint64_t VALIDATE_BUDGET_USEC = 8000;
+static const uint64_t VALIDATE_BUDGET_WAITING_USEC = 100000;
+static const int JOURNAL_MAX = 20000;
+static const int ENGINE_ERRORS_SHOWN = 50;
+static const int WARNINGS_SHOWN = 500;
+
+static const char *FLUSH_PREFIX = ".godot/neo/flush-";
+
+// Held until the process ends. The editor still writes under .godot/ while it
+// shuts down, after this plugin is gone, so the lock must outlive the plugin.
+static NeoProjectLock process_lock;
+
+#ifdef WINDOWS_ENABLED
+// Declared here to keep <windows.h> and its macros out of this file.
+extern "C" __declspec(dllimport) int __stdcall FreeConsole();
+#endif
+
+static uint64_t _now_msec() {
+	return OS::get_singleton()->get_ticks_msec();
+}
+
+/* Ownership */
+
+NeoOwner::NeoOwner() {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	root_dir = ps->get_resource_path().trim_suffix("/");
+	data_dir = ps->globalize_path(ps->get_project_data_path()).path_join("neo");
+	DirAccess::make_dir_recursive_absolute(data_dir);
+
+	if (Main::is_cmdline_tool()) {
+		role = ROLE_TOOL;
+	} else if (DisplayServer::get_singleton()->window_can_draw()) {
+		role = ROLE_GUI;
+	} else {
+		role = ROLE_HEADLESS;
+	}
+
+	if (!_acquire_or_take_over()) {
+		_refuse(_read_endpoint());
+	}
+
+	if (role != ROLE_TOOL) {
+		_start_serving();
+	}
+}
+
+NeoOwner::~NeoOwner() {
+	_shutdown();
+}
+
+bool NeoOwner::_acquire_or_take_over() {
+	const String lock_path = data_dir.path_join("owner.lock");
+	if (process_lock.acquire(lock_path)) {
+		return true;
+	}
+	if (role != ROLE_GUI) {
+		return false;
+	}
+
+	// The editor window takes over from a headless owner. The headless owner
+	// answers "busy" while a scan is running, so keep asking for a while.
+	const uint64_t deadline = _now_msec() + 20000;
+	while (_now_msec() < deadline) {
+		const Dictionary endpoint = _read_endpoint();
+		if (String(endpoint.get("mode", "")) == "gui") {
+			return false; // Another editor window owns the project.
+		}
+		if (endpoint.has("port")) {
+			_blocking_request(endpoint["port"], endpoint.get("token", ""), "handover", 2000);
+		}
+		OS::get_singleton()->delay_usec(150 * 1000);
+		if (process_lock.acquire(lock_path)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void NeoOwner::_refuse(const Dictionary &p_endpoint) {
+	String who = "another process";
+	if (p_endpoint.has("pid")) {
+		who = vformat("process %d (%s)", int(p_endpoint["pid"]), String(p_endpoint.get("mode", "unknown")));
+	}
+	const String message = vformat("neo: this project is owned by %s. One process at a time may own a project's .godot folder. Use the \"neo\" client to work with the project, or stop the owner with \"neo stop\".", who);
+	OS::get_singleton()->printerr("%s\n", message.utf8().get_data());
+	if (role == ROLE_GUI) {
+		OS::get_singleton()->alert(message, "neogodot");
+	}
+	_err_flush_stdout();
+	fflush(stdout);
+	fflush(stderr);
+	// Nothing under .godot/ has been written by this process yet. Leave at once,
+	// without running the editor's shutdown, which would write there.
+	std::_Exit(NeoServer::EXIT_UNAVAILABLE);
+}
+
+void NeoOwner::_start_serving() {
+	uint8_t bytes[16];
+	OS::get_singleton()->get_entropy(bytes, sizeof(bytes));
+	token = String::hex_encode_buffer(bytes, sizeof(bytes));
+
+	if (server.listen(token) != OK) {
+		ERR_PRINT("neo: could not open a loopback port. The neo client will not reach this process.");
+		return;
+	}
+
+	if (watcher.start(root_dir) != OK) {
+		print_line("neo: no native file watcher here, polling once a second instead.");
+	}
+
+	error_handler.errfunc = _error_handler;
+	error_handler.userdata = this;
+	add_error_handler(&error_handler);
+
+#ifdef WINDOWS_ENABLED
+	// The engine attaches to the console of the process that started it. An owner
+	// started by the neo client must outlive that terminal.
+	if (role == ROLE_HEADLESS && OS::get_singleton()->has_environment("NEO_DETACHED")) {
+		FreeConsole();
+	}
+#endif
+
+	_write_endpoint();
+	serving = true;
+	set_process(true);
+	print_line(vformat("neo: owner pid %d serving on 127.0.0.1:%d (%s).", OS::get_singleton()->get_process_id(), server.get_port(), role == ROLE_GUI ? "gui" : "headless"));
+}
+
+void NeoOwner::_shutdown() {
+	if (!serving) {
+		return;
+	}
+	serving = false;
+	set_process(false);
+
+	remove_error_handler(&error_handler);
+	watcher.stop();
+
+	for (const PendingSync &sync : pending) {
+		server.reply_error(sync.client, sync.id, NeoServer::RPC_REFUSED, "The owner is shutting down.", NeoServer::EXIT_UNAVAILABLE);
+	}
+	pending.clear();
+	server.stop();
+
+	const String endpoint_path = data_dir.path_join("endpoint.json");
+	if (FileAccess::exists(endpoint_path)) {
+		DirAccess::remove_absolute(endpoint_path);
+	}
+}
+
+void NeoOwner::_write_endpoint() {
+	Dictionary endpoint;
+	endpoint["pid"] = OS::get_singleton()->get_process_id();
+	endpoint["port"] = server.get_port();
+	endpoint["token"] = token;
+	endpoint["mode"] = role == ROLE_GUI ? "gui" : "headless";
+	endpoint["project"] = root_dir;
+	endpoint["engine"] = Engine::get_singleton()->get_version_info().get("string", "");
+
+	Ref<FileAccess> file = FileAccess::open(data_dir.path_join("endpoint.json"), FileAccess::WRITE);
+	ERR_FAIL_COND_MSG(file.is_null(), "neo: could not write .godot/neo/endpoint.json.");
+	file->store_string(JSON::stringify(endpoint, "", false) + "\n");
+}
+
+Dictionary NeoOwner::_read_endpoint() const {
+	const String path = data_dir.path_join("endpoint.json");
+	if (!FileAccess::exists(path)) {
+		return Dictionary();
+	}
+	Error err = OK;
+	const String text = FileAccess::get_file_as_string(path, &err);
+	JSON json;
+	if (err != OK || json.parse(text) != OK || json.get_data().get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	return json.get_data();
+}
+
+Dictionary NeoOwner::_blocking_request(int p_port, const String &p_token, const String &p_method, uint64_t p_timeout_msec) const {
+	Ref<StreamPeerTCP> peer;
+	peer.instantiate();
+	if (peer->connect_to_host(IPAddress("127.0.0.1"), p_port) != OK) {
+		return Dictionary();
+	}
+
+	const uint64_t deadline = _now_msec() + p_timeout_msec;
+	while (true) {
+		peer->poll();
+		if (peer->get_status() != StreamPeerTCP::STATUS_CONNECTING || _now_msec() >= deadline) {
+			break;
+		}
+		OS::get_singleton()->delay_usec(2000);
+	}
+	if (peer->get_status() != StreamPeerTCP::STATUS_CONNECTED) {
+		return Dictionary();
+	}
+
+	Dictionary hello;
+	hello["neo"] = 1;
+	hello["token"] = p_token;
+	Dictionary request;
+	request["jsonrpc"] = "2.0";
+	request["id"] = 1;
+	request["method"] = p_method;
+	const CharString out = (JSON::stringify(hello, "", false) + "\n" + JSON::stringify(request, "", false) + "\n").utf8();
+	if (peer->put_data((const uint8_t *)out.get_data(), out.length()) != OK) {
+		return Dictionary();
+	}
+
+	// Two lines come back: the hello reply, then the response.
+	Vector<uint8_t> received;
+	int newlines = 0;
+	while (newlines < 2 && _now_msec() < deadline) {
+		peer->poll();
+		if (peer->get_status() != StreamPeerTCP::STATUS_CONNECTED) {
+			break;
+		}
+		const int available = peer->get_available_bytes();
+		if (available > 0) {
+			const int old_size = received.size();
+			received.resize(old_size + available);
+			int got = 0;
+			peer->get_partial_data(received.ptrw() + old_size, available, got);
+			received.resize(old_size + got);
+			newlines = 0;
+			for (const uint8_t byte : received) {
+				if (byte == '\n') {
+					newlines++;
+				}
+			}
+		} else {
+			OS::get_singleton()->delay_usec(2000);
+		}
+	}
+	peer->disconnect_from_host();
+	if (newlines < 2) {
+		return Dictionary();
+	}
+
+	const PackedStringArray lines = String::utf8((const char *)received.ptr(), received.size()).split("\n", false);
+	JSON json;
+	if (lines.size() < 2 || json.parse(lines[1]) != OK || json.get_data().get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	const Dictionary response = json.get_data();
+	const Variant result = response.get("result", Dictionary());
+	return result.get_type() == Variant::DICTIONARY ? Dictionary(result) : Dictionary();
+}
+
+/* Journal */
+
+void NeoOwner::_journal(const String &p_kind, const String &p_path, const String &p_detail) {
+	JournalEntry entry;
+	entry.seq = next_seq++;
+	entry.kind = p_kind;
+	entry.path = p_path;
+	entry.detail = p_detail;
+	journal.push_back(entry);
+	if (journal.size() > JOURNAL_MAX) {
+		journal = journal.slice(JOURNAL_MAX / 2);
+	}
+}
+
+void NeoOwner::_error_handler(void *p_self, const char *p_func, const char *p_file, int p_line, const char *p_error, const char *p_errorexp, bool p_editor_notify, ErrorHandlerType p_type) {
+	// Runs on whichever thread reported the error, inside the error printer. It
+	// must not report an error itself.
+	NeoOwner *self = static_cast<NeoOwner *>(p_self);
+	JournalEntry entry;
+	entry.kind = p_type == ERR_HANDLER_WARNING ? "engine_warning" : "engine_error";
+	entry.path = String::utf8(p_file) + ":" + itos(p_line);
+	entry.detail = (p_errorexp && p_errorexp[0]) ? String::utf8(p_errorexp) : String::utf8(p_error);
+
+	MutexLock lock(self->staged_mutex);
+	if (self->staged_errors.size() < 2000) {
+		self->staged_errors.push_back(entry);
+	}
+}
+
+void NeoOwner::_drain_staged_errors() {
+	Vector<JournalEntry> staged;
+	{
+		MutexLock lock(staged_mutex);
+		staged = staged_errors;
+		staged_errors.clear();
+	}
+	for (const JournalEntry &entry : staged) {
+		_journal(entry.kind, entry.path, entry.detail);
+	}
+}
+
+/* Watching and scanning */
+
+void NeoOwner::_drain_watcher() {
+	Vector<String> paths;
+	bool overflowed = false;
+	watcher.drain(paths, overflowed);
+	const uint64_t now = _now_msec();
+
+	for (const String &path : paths) {
+		if (path.begins_with(FLUSH_PREFIX)) {
+			const uint64_t flush_id = path.trim_prefix(FLUSH_PREFIX).to_int();
+			for (PendingSync &sync : pending) {
+				if (sync.flush_id == flush_id && !sync.flushed) {
+					sync.flushed = true;
+					const String marker = data_dir.path_join("flush-" + itos(flush_id));
+					if (FileAccess::exists(marker)) {
+						DirAccess::remove_absolute(marker);
+					}
+				}
+			}
+			continue;
+		}
+
+		// The scanner ignores every file and folder whose name starts with a dot
+		// (.godot, .git, editor temp files), so their events mean nothing to it.
+		bool hidden = false;
+		for (const String &part : path.split("/")) {
+			if (part.begins_with(".")) {
+				hidden = true;
+				break;
+			}
+		}
+		if (hidden || path.ends_with(".tmp") || path.ends_with("~")) {
+			continue;
+		}
+
+		if (path.ends_with(".import") || path.ends_with(".uid")) {
+			pending_sidecars.insert("res://" + path);
+		} else {
+			_mark_dirty("res://" + path);
+		}
+	}
+
+	if (overflowed) {
+		// Events were dropped, flush markers possibly among them. A scan of the
+		// whole tree by timestamp covers whatever was lost.
+		for (PendingSync &sync : pending) {
+			if (!sync.flushed) {
+				sync.flushed = true;
+				sync.full_scan = true;
+			}
+		}
+		dirty_overflow = true;
+		last_event_msec = now;
+		if (first_event_msec == 0) {
+			first_event_msec = now;
+		}
+	}
+}
+
+void NeoOwner::_mark_dirty(const String &p_path) {
+	const uint64_t now = _now_msec();
+	dirty_paths.insert(p_path);
+	last_event_msec = now;
+	if (first_event_msec == 0) {
+		first_event_msec = now;
+	}
+}
+
+void NeoOwner::_classify_sidecars() {
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	for (const String &sidecar : pending_sidecars) {
+		const String source = sidecar.get_basename();
+		bool own_write = false;
+		if (sidecar.ends_with(".import")) {
+			const String *known = import_md5.getptr(source);
+			own_write = known && FileAccess::exists(sidecar) && FileAccess::get_md5(sidecar) == *known;
+		} else {
+			const ResourceUID::ID uid = efs->get_file_uid(source);
+			if (uid != ResourceUID::INVALID_ID && FileAccess::exists(sidecar)) {
+				own_write = FileAccess::get_file_as_string(sidecar).strip_edges() == ResourceUID::get_singleton()->id_to_text(uid);
+			}
+		}
+		if (!own_write) {
+			_mark_dirty(sidecar);
+		}
+	}
+	pending_sidecars.clear();
+}
+
+void NeoOwner::_schedule() {
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	const bool efs_idle = !efs->is_scanning() && !efs->is_importing();
+	const uint64_t now = _now_msec();
+
+	if (!first_scan_done) {
+		if (efs->doing_first_scan() || !efs_idle) {
+			return;
+		}
+		// The editor's own first scan has finished. Everything it registered is new.
+		first_scan_done = true;
+		_update_classes();
+		// A new owner knows nothing about the scripts yet. Validate them all once,
+		// so that the first sync can say whether the project has errors.
+		Vector<String> scripts;
+		_collect_scripts(efs->get_filesystem(), scripts);
+		for (const String &path : scripts) {
+			_queue_validation(path);
+		}
+	}
+
+	if (scan_in_flight) {
+		if (!scan_finished_signal || !efs_idle) {
+			return;
+		}
+		_finish_scan();
+	}
+
+	if (!efs_idle) {
+		return;
+	}
+	_classify_sidecars();
+
+	const bool native =watcher.is_running() && !watcher.has_failed();
+
+	for (PendingSync &sync : pending) {
+		if (sync.resolved) {
+			continue;
+		}
+		if (!sync.flushed) {
+			if (!native) {
+				sync.flushed = true;
+				sync.full_scan = true;
+			} else if (now >= sync.flush_deadline_msec) {
+				sync.flushed = true;
+				sync.full_scan = true;
+				sync.watcher_timed_out = true;
+			} else {
+				continue;
+			}
+		}
+		if (sync.full_scan || !dirty_paths.is_empty() || dirty_overflow) {
+			if (requested_gen == inflight_gen) {
+				requested_gen++;
+			}
+			sync.needs_gen = requested_gen;
+		} else {
+			// Nothing changed since the last completed scan.
+			sync.needs_gen = completed_gen;
+		}
+		sync.resolved = true;
+	}
+
+	// Changes nobody asked about still get applied, after a short quiet period.
+	if (requested_gen == inflight_gen) {
+		const bool has_changes = !dirty_paths.is_empty() || dirty_overflow;
+		if (has_changes && (now - last_event_msec >= DEBOUNCE_MSEC || now - first_event_msec >= MAX_DEBOUNCE_MSEC)) {
+			requested_gen++;
+		} else if (!native && now - last_poll_scan_msec >= POLL_INTERVAL_MSEC) {
+			last_poll_scan_msec = now;
+			requested_gen++;
+		}
+	}
+
+	if (requested_gen > inflight_gen && efs_idle) {
+		_start_scan();
+	}
+}
+
+void NeoOwner::_start_scan() {
+	Vector<String> paths;
+	for (const String &path : dirty_paths) {
+		paths.push_back(path);
+	}
+	EditorFileSystem::get_singleton()->neo_mark_dirty(paths);
+
+	inflight_paths = dirty_paths;
+	dirty_paths.clear();
+	dirty_overflow = false;
+	first_event_msec = 0;
+
+	inflight_gen = requested_gen;
+	scan_in_flight = true;
+	scan_finished_signal = false;
+	scans_run++;
+	EditorFileSystem::get_singleton()->scan_changes();
+}
+
+void NeoOwner::_on_sources_changed(bool p_exist) {
+	scan_finished_signal = true;
+}
+
+void NeoOwner::_on_resources_reimported(const Vector<String> &p_resources) {
+	for (const String &path : p_resources) {
+		_journal("imported", path);
+		const String sidecar = path + ".import";
+		if (FileAccess::exists(sidecar)) {
+			import_md5[path] = FileAccess::get_md5(sidecar);
+		}
+	}
+}
+
+void NeoOwner::_finish_scan() {
+	scan_in_flight = false;
+	completed_gen = inflight_gen;
+
+	for (const String &path : inflight_paths) {
+		const bool exists = FileAccess::exists(path) || DirAccess::exists(path);
+		_journal(exists ? "changed" : "removed", path);
+
+		if (!_language_for(path)) {
+			continue;
+		}
+		if (!exists) {
+			script_errors.erase(path);
+			script_warnings.erase(path);
+			continue;
+		}
+		// The editor reloads changed scripts as part of updating their
+		// documentation, which it skips when it has no window. Without this a
+		// headless owner would keep running the old code.
+		if (EditorNode::is_cmdline_mode()) {
+			Ref<Script> script = ResourceCache::get_ref(path);
+			if (script.is_valid()) {
+				script->reload_from_file();
+			}
+		}
+		_queue_validation(path);
+	}
+	inflight_paths.clear();
+
+	// A fix in one script can clear an error reported in another.
+	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
+		if (!E.value.is_empty()) {
+			_queue_validation(E.key);
+		}
+	}
+
+	_update_classes();
+}
+
+void NeoOwner::_update_classes() {
+	LocalVector<StringName> names;
+	ScriptServer::get_global_class_list(names);
+
+	HashMap<StringName, String> current;
+	for (const StringName &name : names) {
+		current[name] = ScriptServer::get_global_class_path(name);
+	}
+
+	for (const KeyValue<StringName, String> &E : current) {
+		const String *old_path = known_classes.getptr(E.key);
+		if (!old_path || *old_path != E.value) {
+			_journal("class_added", E.value, E.key);
+		}
+	}
+	for (const KeyValue<StringName, String> &E : known_classes) {
+		if (!current.has(E.key)) {
+			_journal("class_removed", E.value, E.key);
+		}
+	}
+	known_classes = current;
+}
+
+/* Script diagnostics */
+
+ScriptLanguage *NeoOwner::_language_for(const String &p_path) {
+	if (script_extensions.is_empty()) {
+		for (int i = 0; i < ScriptServer::get_language_count(); i++) {
+			ScriptLanguage *language = ScriptServer::get_language(i);
+			List<String> extensions;
+			language->get_recognized_extensions(&extensions);
+			for (const String &extension : extensions) {
+				script_extensions[extension.to_lower()] = language;
+			}
+		}
+	}
+	ScriptLanguage **language = script_extensions.getptr(p_path.get_extension().to_lower());
+	return language ? *language : nullptr;
+}
+
+void NeoOwner::_queue_validation(const String &p_path) {
+	if (!validate_queued.has(p_path)) {
+		validate_queued.insert(p_path);
+		validate_queue.push_back(p_path);
+	}
+}
+
+void NeoOwner::_validate(const String &p_path) {
+	ScriptLanguage *language = _language_for(p_path);
+	if (!language || !FileAccess::exists(p_path)) {
+		script_errors.erase(p_path);
+		script_warnings.erase(p_path);
+		return;
+	}
+
+	Vector<Diagnostic> errors;
+	Vector<Diagnostic> warnings;
+
+	Error read_error = OK;
+	const String source = FileAccess::get_file_as_string(p_path, &read_error);
+	if (read_error != OK) {
+		Diagnostic diagnostic;
+		diagnostic.message = "Could not read the file.";
+		errors.push_back(diagnostic);
+	} else {
+		List<ScriptLanguage::ScriptError> script_errors_found;
+		List<ScriptLanguage::Warning> warnings_found;
+		const bool valid = language->validate(source, p_path, nullptr, &script_errors_found, &warnings_found);
+
+		for (const ScriptLanguage::ScriptError &E : script_errors_found) {
+			Diagnostic diagnostic;
+			diagnostic.line = E.line;
+			diagnostic.column = E.column;
+			// An error can sit in a file this script depends on.
+			diagnostic.message = (E.path.is_empty() || E.path == p_path) ? E.message : vformat("%s (in %s)", E.message, E.path);
+			errors.push_back(diagnostic);
+		}
+		if (!valid && errors.is_empty()) {
+			Diagnostic diagnostic;
+			diagnostic.message = "The script failed validation and the language reported no detail.";
+			errors.push_back(diagnostic);
+		}
+		for (const ScriptLanguage::Warning &W : warnings_found) {
+			Diagnostic diagnostic;
+			diagnostic.line = W.start_line;
+			diagnostic.code = W.string_code;
+			diagnostic.message = W.message;
+			warnings.push_back(diagnostic);
+		}
+	}
+
+	script_errors[p_path] = errors;
+	script_warnings[p_path] = warnings;
+}
+
+void NeoOwner::_process_validation() {
+	if (validate_queue.is_empty()) {
+		return;
+	}
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	if (efs->is_scanning() || efs->is_importing()) {
+		return;
+	}
+
+	// A waiting client matters more than a smooth frame.
+	const uint64_t budget = pending.is_empty() ? VALIDATE_BUDGET_USEC : VALIDATE_BUDGET_WAITING_USEC;
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	while (!validate_queue.is_empty() && OS::get_singleton()->get_ticks_usec() - start < budget) {
+		const String path = validate_queue.front()->get();
+		validate_queue.pop_front();
+		validate_queued.erase(path);
+		_validate(path);
+	}
+}
+
+void NeoOwner::_collect_scripts(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const {
+	if (!p_dir) {
+		return;
+	}
+	for (int i = 0; i < p_dir->get_file_count(); i++) {
+		if (ClassDB::is_parent_class(p_dir->get_file_type(i), SNAME("Script"))) {
+			r_paths.push_back(p_dir->get_file_path(i));
+		}
+	}
+	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
+		_collect_scripts(p_dir->get_subdir(i), r_paths);
+	}
+}
+
+void NeoOwner::_collect_invalid_imports(EditorFileSystemDirectory *p_dir, Array &r_paths) const {
+	if (!p_dir) {
+		return;
+	}
+	for (int i = 0; i < p_dir->get_file_count(); i++) {
+		if (!p_dir->get_file_import_is_valid(i)) {
+			r_paths.push_back(p_dir->get_file_path(i));
+		}
+	}
+	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
+		_collect_invalid_imports(p_dir->get_subdir(i), r_paths);
+	}
+}
+
+int NeoOwner::_count_files(EditorFileSystemDirectory *p_dir) const {
+	if (!p_dir) {
+		return 0;
+	}
+	int count = p_dir->get_file_count();
+	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
+		count += _count_files(p_dir->get_subdir(i));
+	}
+	return count;
+}
+
+/* Requests */
+
+void NeoOwner::_request_sync(const NeoServer::Request &p_request, bool p_check_all) {
+	const uint64_t now = _now_msec();
+
+	PendingSync sync;
+	sync.client = p_request.client;
+	sync.id = p_request.id;
+	sync.check_all = p_check_all;
+	sync.full_scan = p_request.params.get("full", false);
+	sync.want_warnings = p_request.params.get("warnings", false);
+	// Without "since" the report starts where the previous sync ended. That point
+	// is fixed now, so that two syncs waiting together report the same changes.
+	sync.has_since = true;
+	sync.since = p_request.params.has("since") ? uint64_t(int64_t(p_request.params["since"])) : last_sync_cursor;
+	const int64_t timeout = p_request.params.get("timeout_ms", int64_t(DEFAULT_SYNC_TIMEOUT_MSEC));
+	sync.deadline_msec = now + uint64_t(CLAMP(timeout, int64_t(1000), int64_t(60 * 60 * 1000)));
+
+	// Write a marker inside the watched tree. File events arrive in the order they
+	// happened, so once the watcher reports the marker it has reported every write
+	// made before this request.
+	sync.flush_id = next_flush_id++;
+	sync.flush_deadline_msec = now + FLUSH_TIMEOUT_MSEC;
+	Ref<FileAccess> marker = FileAccess::open(data_dir.path_join("flush-" + itos(sync.flush_id)), FileAccess::WRITE);
+	if (marker.is_valid()) {
+		marker->store_string("1");
+	} else {
+		sync.flushed = true;
+		sync.full_scan = true;
+	}
+
+	pending.push_back(sync);
+}
+
+void NeoOwner::_complete_syncs() {
+	if (pending.is_empty()) {
+		return;
+	}
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	const bool efs_idle = !efs->is_scanning() && !efs->is_importing();
+	const uint64_t now = _now_msec();
+
+	Vector<PendingSync> waiting;
+	for (PendingSync &sync : pending) {
+		bool ready = first_scan_done && efs_idle && sync.resolved && completed_gen >= sync.needs_gen;
+
+		if (ready && sync.check_all && !sync.check_queued) {
+			Vector<String> scripts;
+			_collect_scripts(efs->get_filesystem(), scripts);
+			for (const String &path : scripts) {
+				_queue_validation(path);
+			}
+			sync.check_queued = true;
+		}
+		ready = ready && validate_queue.is_empty();
+
+		if (ready) {
+			const Dictionary result = _build_sync_result(sync);
+			server.reply(sync.client, sync.id, result, bool(result["ok"]) ? NeoServer::EXIT_OK : NeoServer::EXIT_PROJECT_ERRORS);
+		} else if (now >= sync.deadline_msec) {
+			server.reply_error(sync.client, sync.id, NeoServer::RPC_TIMEOUT, "Timed out waiting for the project to become idle. Call status to see what the owner is doing.", NeoServer::EXIT_TIMEOUT);
+		} else {
+			waiting.push_back(sync);
+		}
+	}
+	pending = waiting;
+}
+
+Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
+	const uint64_t since = p_sync.has_since ? p_sync.since : last_sync_cursor;
+	const uint64_t cursor = next_seq - 1;
+
+	// The last thing that happened to a path is what the caller needs to know.
+	HashMap<String, bool> path_exists;
+	Vector<String> path_order;
+	HashSet<String> imported_seen;
+	Array imported;
+	Array classes_added;
+	Array classes_removed;
+	Vector<Dictionary> engine;
+
+	for (const JournalEntry &entry : journal) {
+		if (entry.seq <= since) {
+			continue;
+		}
+		if (entry.kind == "changed" || entry.kind == "removed") {
+			if (!path_exists.has(entry.path)) {
+				path_order.push_back(entry.path);
+			}
+			path_exists[entry.path] = entry.kind == "changed";
+		} else if (entry.kind == "imported") {
+			if (!imported_seen.has(entry.path)) {
+				imported_seen.insert(entry.path);
+				imported.push_back(entry.path);
+			}
+		} else if (entry.kind == "class_added" || entry.kind == "class_removed") {
+			Dictionary item;
+			item["name"] = entry.detail;
+			item["path"] = entry.path;
+			(entry.kind == "class_added" ? classes_added : classes_removed).push_back(item);
+		} else {
+			Dictionary item;
+			item["type"] = entry.kind == "engine_warning" ? "warning" : "error";
+			item["message"] = entry.detail;
+			item["source"] = entry.path;
+			engine.push_back(item);
+		}
+	}
+
+	Array changed;
+	Array removed;
+	for (const String &path : path_order) {
+		(path_exists[path] ? changed : removed).push_back(path);
+	}
+
+	// Script errors, in path order so that two calls give the same text.
+	Vector<String> error_paths;
+	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
+		if (!E.value.is_empty()) {
+			error_paths.push_back(E.key);
+		}
+	}
+	error_paths.sort();
+
+	Array errors;
+	for (const String &path : error_paths) {
+		for (const Diagnostic &diagnostic : script_errors[path]) {
+			Dictionary item;
+			item["kind"] = "script";
+			item["path"] = path;
+			item["line"] = diagnostic.line;
+			item["column"] = diagnostic.column;
+			item["message"] = diagnostic.message;
+			errors.push_back(item);
+		}
+	}
+
+	Array invalid_imports;
+	_collect_invalid_imports(EditorFileSystem::get_singleton()->get_filesystem(), invalid_imports);
+	for (const Variant &path : invalid_imports) {
+		Dictionary item;
+		item["kind"] = "import";
+		item["path"] = path;
+		item["line"] = -1;
+		item["column"] = -1;
+		item["message"] = "The import failed or its imported files are missing. The cause is in engine_errors.";
+		errors.push_back(item);
+	}
+
+	int warning_count = 0;
+	Array warnings;
+	Vector<String> warning_paths;
+	for (const KeyValue<String, Vector<Diagnostic>> &E : script_warnings) {
+		if (!E.value.is_empty()) {
+			warning_count += E.value.size();
+			warning_paths.push_back(E.key);
+		}
+	}
+	if (p_sync.want_warnings) {
+		warning_paths.sort();
+		for (const String &path : warning_paths) {
+			for (const Diagnostic &diagnostic : script_warnings[path]) {
+				if (warnings.size() >= WARNINGS_SHOWN) {
+					break;
+				}
+				Dictionary item;
+				item["path"] = path;
+				item["line"] = diagnostic.line;
+				item["code"] = diagnostic.code;
+				item["message"] = diagnostic.message;
+				warnings.push_back(item);
+			}
+		}
+	}
+
+	Array engine_errors;
+	for (int i = MAX(0, engine.size() - ENGINE_ERRORS_SHOWN); i < engine.size(); i++) {
+		engine_errors.push_back(engine[i]);
+	}
+
+	Dictionary classes;
+	classes["added"] = classes_added;
+	classes["removed"] = classes_removed;
+
+	Dictionary result;
+	result["ok"] = errors.is_empty();
+	result["cursor"] = cursor;
+	result["since"] = since;
+	result["changed"] = changed;
+	result["removed"] = removed;
+	result["imported"] = imported;
+	result["classes"] = classes;
+	result["errors"] = errors;
+	result["warning_count"] = warning_count;
+	if (p_sync.want_warnings) {
+		result["warnings"] = warnings;
+	}
+	result["engine_errors"] = engine_errors;
+	result["engine_error_count"] = engine.size();
+	result["scripts_checked"] = p_sync.check_all ? "all" : "changed";
+	if (p_sync.watcher_timed_out) {
+		result["note"] = "The file watcher did not confirm delivery within 2 s, so a full timestamp scan ran instead.";
+	}
+
+	last_sync_cursor = cursor;
+	return result;
+}
+
+Dictionary NeoOwner::_status() const {
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	NeoWatcher &mutable_watcher = const_cast<NeoWatcher &>(watcher);
+
+	int scripts_with_errors = 0;
+	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
+		if (!E.value.is_empty()) {
+			scripts_with_errors++;
+		}
+	}
+
+	Dictionary status;
+	status["pid"] = OS::get_singleton()->get_process_id();
+	status["mode"] = role == ROLE_GUI ? "gui" : "headless";
+	status["project"] = root_dir;
+	status["port"] = server.get_port();
+	status["engine"] = Engine::get_singleton()->get_version_info().get("string", "");
+	status["ready"] = first_scan_done;
+	status["scanning"] = efs->is_scanning();
+	status["importing"] = efs->is_importing();
+	status["files"] = first_scan_done && !efs->is_scanning() ? _count_files(efs->get_filesystem()) : -1;
+	status["classes"] = known_classes.size();
+	status["watcher"] = !watcher.is_running() ? "polling" : (mutable_watcher.has_failed() ? "failed" : "native");
+	status["cursor"] = next_seq - 1;
+	status["scans"] = scans_run;
+	status["clients"] = server.get_client_count();
+	status["pending_syncs"] = pending.size();
+	status["scripts_with_errors"] = scripts_with_errors;
+	return status;
+}
+
+Variant NeoOwner::_to_json(const Variant &p_value, int p_depth) {
+	switch (p_value.get_type()) {
+		case Variant::NIL:
+		case Variant::BOOL:
+		case Variant::INT:
+		case Variant::FLOAT:
+		case Variant::STRING:
+			return p_value;
+		case Variant::STRING_NAME:
+		case Variant::NODE_PATH:
+			return String(p_value);
+		case Variant::ARRAY: {
+			if (p_depth > 8) {
+				return "<nested too deep>";
+			}
+			Array out;
+			for (const Variant &item : Array(p_value)) {
+				out.push_back(_to_json(item, p_depth + 1));
+			}
+			return out;
+		}
+		case Variant::DICTIONARY: {
+			if (p_depth > 8) {
+				return "<nested too deep>";
+			}
+			Dictionary out;
+			const Dictionary in = p_value;
+			for (const Variant &key : in.keys()) {
+				out[String(key)] = _to_json(in[key], p_depth + 1);
+			}
+			return out;
+		}
+		case Variant::OBJECT: {
+			Object *object = p_value;
+			if (!object) {
+				return Variant();
+			}
+			Resource *resource = Object::cast_to<Resource>(object);
+			if (resource && !resource->get_path().is_empty()) {
+				return resource->get_path();
+			}
+			return vformat("<%s>", object->get_class());
+		}
+		default: {
+			// Vectors, colours, transforms and packed arrays, in the text form the
+			// engine uses in .tres files.
+			String text;
+			VariantWriter::write_to_string(p_value, text);
+			return text;
+		}
+	}
+}
+
+void NeoOwner::_read_resource(const NeoServer::Request &p_request) {
+	const String path = p_request.params.get("path", "");
+	if (path.is_empty()) {
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_INVALID_PARAMS, "Missing \"path\" (a res:// path).", NeoServer::EXIT_USAGE);
+		return;
+	}
+	if (!ResourceLoader::exists(path)) {
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_NOT_FOUND, vformat("No resource at %s. If the file was just written, call sync first.", path), NeoServer::EXIT_PROJECT_ERRORS);
+		return;
+	}
+
+	Error load_error = OK;
+	Ref<Resource> resource = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_REUSE, &load_error);
+	if (resource.is_null()) {
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_NOT_FOUND, vformat("%s exists and did not load (error %d). Call check for the reason.", path, int(load_error)), NeoServer::EXIT_PROJECT_ERRORS);
+		return;
+	}
+
+	HashSet<String> wanted;
+	const Variant wanted_param = p_request.params.get("properties", Array());
+	if (wanted_param.get_type() == Variant::ARRAY) {
+		for (const Variant &name : Array(wanted_param)) {
+			wanted.insert(name);
+		}
+	}
+
+	Dictionary properties;
+	List<PropertyInfo> property_list;
+	resource->get_property_list(&property_list);
+	for (const PropertyInfo &info : property_list) {
+		if (!(info.usage & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		if (!wanted.is_empty() && !wanted.has(info.name)) {
+			continue;
+		}
+		properties[info.name] = _to_json(resource->get(info.name));
+	}
+
+	Dictionary result;
+	result["path"] = path;
+	result["class"] = resource->get_class();
+	result["properties"] = properties;
+
+	Ref<Script> script = resource;
+	if (script.is_valid()) {
+		result["valid"] = script->is_valid();
+		result["source_code"] = script->get_source_code();
+		HashMap<StringName, Variant> constants;
+		script->get_constants(&constants);
+		Dictionary constants_out;
+		for (const KeyValue<StringName, Variant> &E : constants) {
+			constants_out[String(E.key)] = _to_json(E.value);
+		}
+		result["constants"] = constants_out;
+	}
+
+	server.reply(p_request.client, p_request.id, result);
+}
+
+void NeoOwner::_stat_file(const NeoServer::Request &p_request) {
+	const String path = p_request.params.get("path", "");
+	if (path.is_empty()) {
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_INVALID_PARAMS, "Missing \"path\" (a res:// path).", NeoServer::EXIT_USAGE);
+		return;
+	}
+
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	Dictionary result;
+	result["path"] = path;
+	result["exists"] = FileAccess::exists(path);
+	result["scanning"] = efs->is_scanning();
+	result["cached"] = ResourceCache::has(path);
+
+	int index = -1;
+	EditorFileSystemDirectory *dir = efs->is_scanning() ? nullptr : efs->find_file(path, &index);
+	result["known"] = dir != nullptr && index >= 0;
+	if (dir && index >= 0) {
+		result["type"] = dir->get_file_type(index);
+		const ResourceUID::ID uid = dir->get_file_uid(index);
+		result["uid"] = uid == ResourceUID::INVALID_ID ? String() : ResourceUID::get_singleton()->id_to_text(uid);
+		result["import_valid"] = dir->get_file_import_is_valid(index);
+		result["script_class"] = dir->get_file_script_class_name(index);
+	}
+
+	// With a window: whether the FileSystem dock shows the file. In split mode the
+	// dock lists files of the selected folder only, so false there means little.
+	if (role == ROLE_GUI && FileSystemDock::get_singleton()) {
+		bool in_dock = false;
+		Tree *tree = FileSystemDock::get_singleton()->get_tree_control();
+		for (TreeItem *item = tree ? tree->get_root() : nullptr; item; item = item->get_next_in_tree()) {
+			if (item->get_metadata(0) == Variant(path)) {
+				in_dock = true;
+				break;
+			}
+		}
+		result["in_dock"] = in_dock;
+	}
+	server.reply(p_request.client, p_request.id, result);
+}
+
+void NeoOwner::_handle(const NeoServer::Request &p_request) {
+	const String &method = p_request.method;
+
+	if (method == "status") {
+		server.reply(p_request.client, p_request.id, _status());
+	} else if (method == "sync") {
+		_request_sync(p_request, false);
+	} else if (method == "check") {
+		_request_sync(p_request, true);
+	} else if (method == "resource.read") {
+		_read_resource(p_request);
+	} else if (method == "fs.stat") {
+		_stat_file(p_request);
+	} else if (method == "stop") {
+		if (role == ROLE_GUI && !bool(p_request.params.get("force", false))) {
+			server.reply_error(p_request.client, p_request.id, NeoServer::RPC_REFUSED, "The owner is the editor window. Close the window, or pass --force to quit it without saving.", NeoServer::EXIT_UNAVAILABLE);
+			return;
+		}
+		Dictionary result;
+		result["stopping"] = true;
+		result["pid"] = OS::get_singleton()->get_process_id();
+		server.reply(p_request.client, p_request.id, result);
+		quit_countdown = 2;
+	} else if (method == "handover") {
+		// Asked by an editor window that is starting on this project.
+		Dictionary result;
+		EditorFileSystem *efs = EditorFileSystem::get_singleton();
+		if (role != ROLE_HEADLESS) {
+			result["ok"] = false;
+			result["reason"] = "gui";
+		} else if (scan_in_flight || efs->is_scanning() || efs->is_importing()) {
+			result["ok"] = false;
+			result["reason"] = "busy";
+		} else {
+			result["ok"] = true;
+			quit_countdown = 2;
+		}
+		server.reply(p_request.client, p_request.id, result);
+	} else {
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, resource.read, fs.stat, stop.", method), NeoServer::EXIT_USAGE);
+	}
+}
+
+void NeoOwner::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			if (serving) {
+				EditorFileSystem *efs = EditorFileSystem::get_singleton();
+				efs->connect("sources_changed", callable_mp(this, &NeoOwner::_on_sources_changed));
+				efs->connect("resources_reimported", callable_mp(this, &NeoOwner::_on_resources_reimported));
+			}
+		} break;
+
+		case NOTIFICATION_PROCESS: {
+			// Imports pump the main loop from inside a scan. Do not re-enter.
+			if (!serving || in_process) {
+				break;
+			}
+			in_process = true;
+
+			Vector<NeoServer::Request> requests;
+			server.poll(requests);
+			for (const NeoServer::Request &request : requests) {
+				_handle(request);
+			}
+
+			_drain_staged_errors();
+			_drain_watcher();
+			if (quit_countdown < 0) {
+				_schedule();
+				_process_validation();
+				_complete_syncs();
+			}
+
+			if (quit_countdown >= 0 && quit_countdown-- == 0) {
+				_shutdown();
+				get_tree()->quit(quit_exit_code);
+			}
+
+			in_process = false;
+		} break;
+
+		case NOTIFICATION_EXIT_TREE: {
+			_shutdown();
+		} break;
+	}
+}

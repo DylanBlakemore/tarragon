@@ -2552,6 +2552,55 @@ void EditorFileSystem::update_files(const Vector<String> &p_script_paths) {
 	}
 }
 
+// neo: the file watcher knows exactly which paths changed. Modification times have
+// one-second resolution, so a second write inside the same second is invisible to
+// scan_changes(). Zeroing the recorded times forces a re-test of each path, and of
+// its directory listing so that additions and removals are seen.
+void EditorFileSystem::neo_mark_dirty(const Vector<String> &p_paths) {
+	if (!filesystem || scanning || scanning_changes) {
+		return;
+	}
+
+	for (const String &raw_path : p_paths) {
+		String path = raw_path;
+		// A sidecar change is a change to the file it describes.
+		if (path.ends_with(".import")) {
+			path = path.trim_suffix(".import");
+		} else if (path.ends_with(".uid")) {
+			path = path.trim_suffix(".uid");
+		}
+
+		// _find_file() is avoided here: it adds directories to the tree as a side effect.
+		EditorFileSystemDirectory *dir = get_filesystem_path(path.get_base_dir());
+		if (dir) {
+			const int file_pos = dir->find_file_index(path.get_file());
+			if (file_pos >= 0) {
+				dir->files[file_pos]->modified_time = 0;
+				dir->files[file_pos]->import_modified_time = 0;
+			}
+		}
+
+		// Nearest directory the scanner already knows, starting with the path itself
+		// (the event may be for a directory).
+		String dir_path = path;
+		EditorFileSystemDirectory *known = get_filesystem_path(dir_path);
+		while (!known && dir_path != "res://") {
+			const String parent = dir_path.get_base_dir();
+			if (parent == dir_path) {
+				break;
+			}
+			dir_path = parent;
+			known = get_filesystem_path(dir_path);
+		}
+		if (known) {
+			known->modified_time = 0;
+			if (known->parent) {
+				known->parent->modified_time = 0;
+			}
+		}
+	}
+}
+
 void EditorFileSystem::_notify_filesystem_changed() {
 	emit_signal(SNAME("filesystem_changed"));
 	filesystem_changed_queued.clear();

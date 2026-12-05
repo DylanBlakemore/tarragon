@@ -1,0 +1,31 @@
+#!/usr/bin/env python
+from misc.utility.scons_hints import *
+
+import os
+
+Import("env")
+Import("env_modules")
+
+env_neo = env_modules.Clone()
+
+module_obj = []
+env_neo.add_source_files(module_obj, "*.cpp")
+if env.editor_build:
+    env_neo.add_source_files(module_obj, "editor/*.cpp")
+env.modules_sources += module_obj
+
+# The "neo" client is a separate small program with no engine code in it, so that
+# it starts in a few milliseconds.
+if env.editor_build and os.path.exists(File("cli/neo_cli.cpp").srcnode().abspath):
+    env_cli = env.Clone()
+    env_cli["LIBS"] = []
+    cli_suffix = ""
+    if env["platform"] == "windows":
+        cli_suffix = ".exe"
+        if env.msvc:
+            env_cli.Append(LINKFLAGS=["/SUBSYSTEM:CONSOLE", "ws2_32.lib", "shell32.lib"])
+        else:
+            env_cli.Append(LINKFLAGS=["-Wl,--subsystem,console"])
+            env_cli.Append(LIBS=["ws2_32", "shell32"])
+    cli_obj = env_cli.Object("cli/neo_cli.cpp")
+    env_cli.add_program("#bin/neo", cli_obj, PROGSUFFIX=cli_suffix)
