@@ -30,6 +30,7 @@
 
 #include "resource_format_text.h"
 
+#include "core/io/neo_hooks.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
@@ -668,7 +669,12 @@ Error ResourceLoaderText::load() {
 					}
 
 					if (set_valid) {
-						res->set(assign, value);
+						bool neo_valid = true;
+						res->set(assign, value, &neo_valid);
+						if (!neo_valid) {
+							// neo: the class has no such property, so the value is gone after the next save.
+							NeoHooks::report_load_issue(local_path, NEO_LOSS_UNKNOWN_PROPERTY, "sub_resource " + id, assign);
+						}
 					}
 				}
 				//it's assignment
@@ -807,7 +813,11 @@ Error ResourceLoaderText::load() {
 				}
 
 				if (set_valid) {
-					resource->set(assign, value);
+					bool neo_valid = true;
+					resource->set(assign, value, &neo_valid);
+					if (!neo_valid) {
+						NeoHooks::report_load_issue(local_path, NEO_LOSS_UNKNOWN_PROPERTY, "resource", assign);
+					}
 				}
 				//it's assignment
 			} else if (!next_tag.name.is_empty()) {
@@ -1708,8 +1718,10 @@ Error ResourceFormatSaverTextInstance::save(const String &p_path, const Ref<Reso
 	}
 
 	Error err;
-	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::WRITE, &err);
-	ERR_FAIL_COND_V_MSG(err, ERR_CANT_OPEN, "Cannot save file '" + p_path + "'.");
+	// neo: "neo fmt" asks for the text a save of p_path would produce without touching p_path.
+	const String write_path = NeoHooks::text_save_redirect.is_empty() ? p_path : NeoHooks::text_save_redirect;
+	Ref<FileAccess> f = FileAccess::open(write_path, FileAccess::WRITE, &err);
+	ERR_FAIL_COND_V_MSG(err, ERR_CANT_OPEN, "Cannot save file '" + write_path + "'.");
 	Ref<FileAccess> _fref(f);
 
 	local_path = ProjectSettings::get_singleton()->localize_path(p_path);

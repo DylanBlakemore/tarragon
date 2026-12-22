@@ -78,6 +78,11 @@ static const char *USAGE =
 		"                    report what changed: imports, classes, errors.\n"
 		"  check [--warnings]\n"
 		"                    sync, then validate every script in the project.\n"
+		"  fmt [--check] [path ...]\n"
+		"                    sync, then rewrite scenes and resources (.tscn, .tres) in\n"
+		"                    the engine's own form. Paths are files or folders; the\n"
+		"                    whole project without one. --check writes nothing and\n"
+		"                    exits 1 when a file would change.\n"
 		"  status            What the owner is doing. Does not start one.\n"
 		"  serve             Start a headless owner if none is running.\n"
 		"  stop [--force]    Stop the owner. --force also quits an editor window.\n"
@@ -1176,6 +1181,7 @@ static int run(const std::vector<std::string> &p_args) {
 	bool force = false;
 	bool inherited = false;
 	bool brief = false;
+	bool check_only = false;
 	std::string since;
 	for (size_t i = 1; i < words.size(); i++) {
 		const std::string &word = words[i];
@@ -1185,6 +1191,8 @@ static int run(const std::vector<std::string> &p_args) {
 			inherited = true;
 		} else if (word == "--brief") {
 			brief = true;
+		} else if (word == "--check") {
+			check_only = true;
 		} else if (word == "--warnings") {
 			warnings = true;
 		} else if (word == "--force") {
@@ -1223,6 +1231,22 @@ static int run(const std::vector<std::string> &p_args) {
 		}
 		if (!since.empty()) {
 			add_param("since", std::to_string(atoll(since.c_str())));
+		}
+		if (timeout_ms > 0) {
+			add_param("timeout_ms", std::to_string(timeout_ms));
+		}
+	} else if (command == "fmt") {
+		method = "fmt";
+		long_running = true;
+		if (check_only) {
+			add_param("check", "true");
+		}
+		if (!positional.empty()) {
+			std::string list = "[";
+			for (size_t i = 0; i < positional.size(); i++) {
+				list += (i > 0 ? "," : "") + json_escape(to_res_path(positional[i], root));
+			}
+			add_param("paths", list + "]");
 		}
 		if (timeout_ms > 0) {
 			add_param("timeout_ms", std::to_string(timeout_ms));

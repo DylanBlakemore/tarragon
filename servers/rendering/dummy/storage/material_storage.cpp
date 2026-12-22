@@ -184,12 +184,29 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 		new_mode = RSE::SHADER_MAX;
 		ERR_FAIL_MSG("Shader type " + mode_string + " not supported in Dummy renderer.");
 	}
+	// neo: as the real renderers do, so that a removed uniform stops being listed.
+	shader->uniforms.clear();
 	ShaderCompiler::IdentifierActions actions;
 	actions.uniforms = &shader->uniforms;
 	ShaderCompiler::GeneratedCode gen_code;
 
 	Error err = MaterialStorage::get_singleton()->dummy_compiler.compile(new_mode, p_code, &actions, "", gen_code);
 	ERR_FAIL_COND_MSG(err != OK, "Shader compilation failed.");
+}
+
+// neo: the same answer the real renderers give. Without it a material saved by
+// a process with no renderer stores every unset uniform as null.
+Variant MaterialStorage::shader_get_parameter_default(RID p_shader, const StringName &p_param) const {
+	DummyShader *shader = shader_owner.get_or_null(p_shader);
+	ERR_FAIL_NULL_V(shader, Variant());
+	const ShaderLanguage::ShaderNode::Uniform *uniform = shader->uniforms.getptr(p_param);
+	if (!uniform) {
+		return Variant();
+	}
+	if (uniform->default_value.is_empty()) {
+		return ShaderLanguage::get_default_datatype_value(uniform->type, uniform->array_size, uniform->hint);
+	}
+	return ShaderLanguage::constant_value_to_variant(uniform->default_value, uniform->type, uniform->array_size, uniform->hint);
 }
 
 void MaterialStorage::get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const {

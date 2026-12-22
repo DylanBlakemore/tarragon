@@ -39,6 +39,7 @@
 #include "gdscript_tokenizer_buffer.h"
 #include "gdscript_warning.h"
 
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -1137,6 +1138,11 @@ String GDScript::get_script_path() const {
 Error GDScript::load_source_code(const String &p_path) {
 	if (p_path.is_empty() || p_path.begins_with("gdscript://") || ResourceLoader::get_resource_type(p_path.get_slice("::", 0)) == "PackedScene") {
 		return OK;
+	}
+
+	// neo: scripts read as dependencies of other scripts do not pass through ResourceLoader.
+	if (NeoHooks::resource_loading) {
+		NeoHooks::resource_loading(p_path);
 	}
 
 	Vector<uint8_t> sourcef;

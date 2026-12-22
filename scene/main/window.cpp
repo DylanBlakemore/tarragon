@@ -34,6 +34,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/io/neo_hooks.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/input/input.h"
 #include "core/object/callable_mp.h"
@@ -1073,6 +1074,14 @@ void Window::set_visible(bool p_visible) {
 	}
 
 	ERR_FAIL_NULL_MSG(get_parent(), "Can't change visibility of main window.");
+
+	// neo: a process with nobody at it records the dialog and leaves it closed.
+	if (p_visible && NeoHooks::window_showing && NeoHooks::window_showing(this)) {
+		if (unparent_when_invisible) {
+			callable_mp(get_parent(), &Node::remove_child).call_deferred(this);
+		}
+		return;
+	}
 
 	visible = p_visible;
 

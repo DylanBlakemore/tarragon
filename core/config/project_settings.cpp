@@ -37,6 +37,7 @@
 #include "core/io/file_access.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/marshalls.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_uid.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -958,6 +959,17 @@ Error ProjectSettings::_load_settings_binary(const String &p_path) {
 
 Error ProjectSettings::_load_settings_text(const String &p_path) {
 	Error err;
+#ifdef TOOLS_ENABLED
+	// neo: keep the text as read, taken before the parse. A later save writes
+	// only the keys this process changed relative to it.
+	if (p_path.get_file() == "project.godot") {
+		NeoHooks::project_text_at_load = FileAccess::get_file_as_string(p_path, &err);
+		NeoHooks::project_text_at_load_valid = err == OK;
+		if (NeoHooks::config_loading) {
+			NeoHooks::config_loading(p_path);
+		}
+	}
+#endif
 	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ, &err);
 
 	if (f.is_null()) {
@@ -1160,33 +1172,31 @@ Error ProjectSettings::_save_settings_binary(const String &p_file, const RBMap<S
 }
 
 Error ProjectSettings::_save_settings_text(const String &p_file, const RBMap<String, List<String>> &p_props, const CustomMap &p_custom, const String &p_custom_features) {
-	Error err;
-	Ref<FileAccess> file = FileAccess::open(p_file, FileAccess::WRITE, &err);
+	// neo: the text is built in memory first, so the module can reduce it to
+	// the keys that changed before anything touches the file.
+	String text;
+	text += "; Engine configuration file.\n";
+	text += "; It's best edited using the editor UI and not directly,\n";
+	text += "; since the parameters that go here are not all obvious.\n";
+	text += ";\n";
+	text += "; Format:\n";
+	text += ";   [section] ; section goes between []\n";
+	text += ";   param=value ; assign values to parameters\n";
+	text += "\n";
 
-	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Couldn't save project.godot - %s.", p_file));
-
-	file->store_line("; Engine configuration file.");
-	file->store_line("; It's best edited using the editor UI and not directly,");
-	file->store_line("; since the parameters that go here are not all obvious.");
-	file->store_line(";");
-	file->store_line("; Format:");
-	file->store_line(";   [section] ; section goes between []");
-	file->store_line(";   param=value ; assign values to parameters");
-	file->store_line("");
-
-	file->store_string("config_version=" + itos(CONFIG_VERSION) + "\n");
+	text += "config_version=" + itos(CONFIG_VERSION) + "\n";
 	if (!p_custom_features.is_empty()) {
-		file->store_string("custom_features=\"" + p_custom_features + "\"\n");
+		text += "custom_features=\"" + p_custom_features + "\"\n";
 	}
-	file->store_string("\n");
+	text += "\n";
 
 	for (const KeyValue<String, List<String>> &E : p_props) {
 		if (E.key != p_props.begin()->key) {
-			file->store_string("\n");
+			text += "\n";
 		}
 
 		if (!E.key.is_empty()) {
-			file->store_string("[" + E.key + "]\n\n");
+			text += "[" + E.key + "]\n\n";
 		}
 		for (const String &F : E.value) {
 			String key = F;
@@ -1202,9 +1212,20 @@ Error ProjectSettings::_save_settings_text(const String &p_file, const RBMap<Str
 
 			String vstr;
 			VariantWriter::write_to_string(value, vstr, true);
-			file->store_string(F.property_name_encode() + "=" + vstr + "\n");
+			text += F.property_name_encode() + "=" + vstr + "\n";
 		}
 	}
+
+	if (NeoHooks::config_saving && p_file == get_resource_path().path_join("project.godot")) {
+		if (!NeoHooks::config_saving(p_file, text)) {
+			return ERR_FILE_CANT_WRITE;
+		}
+	}
+
+	Error err;
+	Ref<FileAccess> file = FileAccess::open(p_file, FileAccess::WRITE, &err);
+	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Couldn't save project.godot - %s.", p_file));
+	file->store_string(text);
 
 	return OK;
 }

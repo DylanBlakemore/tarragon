@@ -35,6 +35,7 @@
 #include "core/core_bind.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_importer.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -277,6 +278,11 @@ Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_origin
 	load_nesting++;
 
 	print_verbose(vformat("Loading resource: %s remapped: %s", p_path, _path_remap(p_path)));
+
+	// neo: record what the file holds before it is read, for the check a later save makes.
+	if (NeoHooks::resource_loading) {
+		NeoHooks::resource_loading(p_path);
+	}
 
 	// Try all loaders and pick the first match for the type hint
 	bool found = false;
@@ -1016,6 +1022,7 @@ void ResourceLoader::notify_load_error(const String &p_err) {
 }
 
 void ResourceLoader::notify_dependency_error(const String &p_path, const String &p_dependency, const String &p_type) {
+	NeoHooks::report_load_issue(p_path, NEO_LOSS_MISSING_DEPENDENCY, String(), p_dependency);
 	if (dep_err_notify) {
 		if (Thread::get_caller_id() == Thread::get_main_id()) {
 			dep_err_notify(p_path, p_dependency, p_type);

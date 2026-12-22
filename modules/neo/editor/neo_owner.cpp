@@ -11,6 +11,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_uid.h"
 #include "core/object/callable_mp.h"
@@ -80,6 +81,8 @@ NeoOwner::NeoOwner() {
 	if (!_acquire_or_take_over()) {
 		_refuse(_read_endpoint());
 	}
+
+	NeoGuard::install();
 
 	if (role != ROLE_TOOL) {
 		_start_serving();
@@ -171,6 +174,14 @@ void NeoOwner::_start_serving() {
 	}
 #endif
 
+	// A headless owner has nobody to answer a dialog. The editor window keeps
+	// its dialogs and lets the owner deal with files that change on disk.
+	serving_owner = this;
+	NeoGuard::set_unattended(role == ROLE_HEADLESS);
+	if (role == ROLE_GUI) {
+		NeoHooks::editor_external_changes = _hook_external_changes;
+	}
+
 	_write_endpoint();
 	serving = true;
 	set_process(true);
@@ -186,6 +197,10 @@ void NeoOwner::_shutdown() {
 
 	remove_error_handler(&error_handler);
 	watcher.stop();
+	if (serving_owner == this) {
+		serving_owner = nullptr;
+		NeoHooks::editor_external_changes = nullptr;
+	}
 
 	for (const PendingSync &sync : pending) {
 		server.reply_error(sync.client, sync.id, NeoServer::RPC_REFUSED, "The owner is shutting down.", NeoServer::EXIT_UNAVAILABLE);
@@ -371,12 +386,15 @@ void NeoOwner::_drain_watcher() {
 				break;
 			}
 		}
-		if (hidden || path.ends_with(".tmp") || path.ends_with("~")) {
+		// Programs that save through a temporary file leave short-lived names behind.
+		if (hidden || path.to_lower().ends_with(".tmp") || path.ends_with("~")) {
 			continue;
 		}
 
 		if (path.ends_with(".import") || path.ends_with(".uid")) {
 			pending_sidecars.insert("res://" + path);
+		} else if (_is_own_write("res://" + path)) {
+			continue;
 		} else {
 			_mark_dirty("res://" + path);
 		}
@@ -547,7 +565,10 @@ void NeoOwner::_finish_scan() {
 
 	for (const String &path : inflight_paths) {
 		const bool exists = FileAccess::exists(path) || DirAccess::exists(path);
-		_journal(exists ? "changed" : "removed", path);
+		// A folder is reported as changed whenever a file in it is, which says nothing.
+		if (!DirAccess::exists(path)) {
+			_journal(exists ? "changed" : "removed", path);
+		}
 
 		if (!_language_for(path)) {
 			continue;
@@ -568,6 +589,7 @@ void NeoOwner::_finish_scan() {
 		}
 		_queue_validation(path);
 	}
+	_after_scan_stage2();
 	inflight_paths.clear();
 
 	// A fix in one script can clear an error reported in another.
@@ -732,6 +754,16 @@ void NeoOwner::_request_sync(const NeoServer::Request &p_request, bool p_check_a
 	sync.client = p_request.client;
 	sync.id = p_request.id;
 	sync.check_all = p_check_all;
+	if (p_request.method == "fmt") {
+		sync.format = true;
+		sync.format_check = p_request.params.get("check", false);
+		const Variant paths = p_request.params.get("paths", Array());
+		if (paths.get_type() == Variant::ARRAY) {
+			for (const Variant &path : Array(paths)) {
+				sync.format_paths.push_back(String(path).trim_suffix("/"));
+			}
+		}
+	}
 	sync.full_scan = p_request.params.get("full", false);
 	sync.want_warnings = p_request.params.get("warnings", false);
 	// Without "since" the report starts where the previous sync ended. That point
@@ -775,12 +807,17 @@ void NeoOwner::_complete_syncs() {
 			for (const String &path : scripts) {
 				_queue_validation(path);
 			}
+			Vector<String> resources;
+			_collect_text_resources(efs->get_filesystem(), resources);
+			for (const String &path : resources) {
+				_queue_resource(path);
+			}
 			sync.check_queued = true;
 		}
-		ready = ready && validate_queue.is_empty();
+		ready = ready && validate_queue.is_empty() && resource_queue.is_empty();
 
 		if (ready) {
-			const Dictionary result = _build_sync_result(sync);
+			const Dictionary result = sync.format ? _format(sync) : _build_sync_result(sync);
 			server.reply(sync.client, sync.id, result, bool(result["ok"]) ? NeoServer::EXIT_OK : NeoServer::EXIT_PROJECT_ERRORS);
 		} else if (now >= sync.deadline_msec) {
 			server.reply_error(sync.client, sync.id, NeoServer::RPC_TIMEOUT, "Timed out waiting for the project to become idle. Call status to see what the owner is doing.", NeoServer::EXIT_TIMEOUT);
@@ -803,6 +840,12 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	Array classes_added;
 	Array classes_removed;
 	Vector<Dictionary> engine;
+	Array formatted;
+	Array reloaded;
+	Array conflicted;
+	Array save_refused;
+	Array dialogs;
+	Array settings;
 
 	for (const JournalEntry &entry : journal) {
 		if (entry.seq <= since) {
@@ -823,7 +866,27 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 			item["name"] = entry.detail;
 			item["path"] = entry.path;
 			(entry.kind == "class_added" ? classes_added : classes_removed).push_back(item);
-		} else {
+		} else if (entry.kind == "formatted" || entry.kind == "reloaded" || entry.kind == "conflict") {
+			Array &list = entry.kind == "formatted" ? formatted : (entry.kind == "reloaded" ? reloaded : conflicted);
+			if (!list.has(entry.path)) {
+				list.push_back(entry.path);
+			}
+		} else if (entry.kind == "save_refused") {
+			Dictionary item;
+			item["path"] = entry.path;
+			item["reason"] = entry.detail;
+			save_refused.push_back(item);
+		} else if (entry.kind == "dialog") {
+			Dictionary item;
+			item["title"] = entry.path;
+			item["text"] = entry.detail;
+			dialogs.push_back(item);
+		} else if (entry.kind == "settings") {
+			Dictionary item;
+			item["path"] = entry.path;
+			item["keys"] = entry.detail.is_empty() ? Array() : Array(Variant(entry.detail.split(",")));
+			settings.push_back(item);
+		} else if (entry.kind == "engine_error" || entry.kind == "engine_warning") {
 			Dictionary item;
 			item["type"] = entry.kind == "engine_warning" ? "warning" : "error";
 			item["message"] = entry.detail;
@@ -871,6 +934,21 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 		item["message"] = "The import failed or its imported files are missing. The cause is in engine_errors.";
 		errors.push_back(item);
 	}
+	_append_resource_errors(errors);
+
+	// Changed files that the engine would write differently. Nothing is wrong
+	// with them, and "fmt" rewrites them.
+	Array unformatted;
+	int unformatted_count = 0;
+	for (const KeyValue<String, ResourceState> &E : resource_states) {
+		if (E.value.unformatted) {
+			unformatted_count++;
+			if (changed.has(E.key)) {
+				unformatted.push_back(E.key);
+			}
+		}
+	}
+	unformatted.sort();
 
 	int warning_count = 0;
 	Array warnings;
@@ -923,6 +1001,28 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	result["engine_errors"] = engine_errors;
 	result["engine_error_count"] = engine.size();
 	result["scripts_checked"] = p_sync.check_all ? "all" : "changed";
+	result["resources_checked"] = p_sync.check_all ? "all" : "changed";
+	result["unformatted"] = unformatted;
+	result["unformatted_count"] = unformatted_count;
+	// What follows is listed only when it happened.
+	if (!formatted.is_empty()) {
+		result["formatted"] = formatted;
+	}
+	if (!reloaded.is_empty()) {
+		result["reloaded"] = reloaded;
+	}
+	if (!settings.is_empty()) {
+		result["settings_reloaded"] = settings;
+	}
+	if (!conflicted.is_empty()) {
+		result["conflicts"] = conflicted;
+	}
+	if (!save_refused.is_empty()) {
+		result["save_refused"] = save_refused;
+	}
+	if (!dialogs.is_empty()) {
+		result["dialogs"] = dialogs;
+	}
 	if (p_sync.watcher_timed_out) {
 		result["note"] = "The file watcher did not confirm delivery within 2 s, so a full timestamp scan ran instead.";
 	}
@@ -959,6 +1059,20 @@ Dictionary NeoOwner::_status() const {
 	status["clients"] = server.get_client_count();
 	status["pending_syncs"] = pending.size();
 	status["scripts_with_errors"] = scripts_with_errors;
+	int resources_with_problems = 0;
+	for (const KeyValue<String, ResourceState> &E : resource_states) {
+		if (!E.value.issues.is_empty()) {
+			resources_with_problems++;
+		}
+	}
+	status["resources_with_problems"] = resources_with_problems;
+	Array open_conflicts;
+	for (const String &path : conflicts) {
+		open_conflicts.push_back(path);
+	}
+	status["conflicts"] = open_conflicts;
+	// Dialogs waiting for an answer. A headless owner never has one.
+	status["dialogs"] = role == ROLE_GUI ? _visible_dialogs() : Array();
 	return status;
 }
 
@@ -1125,6 +1239,16 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		_request_sync(p_request, false);
 	} else if (method == "check") {
 		_request_sync(p_request, true);
+	} else if (method == "fmt") {
+		_request_sync(p_request, false);
+	} else if (method == "project.get" || method == "project.set") {
+		_project_command(p_request);
+	} else if (method == "export.get" || method == "export.set") {
+		_export_command(p_request);
+	} else if (method.begins_with("scene.")) {
+		_scene_command(p_request);
+	} else if (method == "debug.dialog") {
+		_debug_command(p_request);
 	} else if (method == "resource.read") {
 		_read_resource(p_request);
 	} else if (method == "fs.stat") {
@@ -1157,7 +1281,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, resource.read, fs.stat, class.info, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 
@@ -1185,10 +1309,15 @@ void NeoOwner::_notification(int p_what) {
 			}
 
 			_drain_staged_errors();
+			_drain_guard();
 			_drain_watcher();
 			if (quit_countdown < 0) {
 				_schedule();
 				_process_validation();
+				_process_resources();
+				if (follow_disk_requested && first_scan_done && !scan_in_flight && !EditorFileSystem::get_singleton()->is_scanning() && !EditorFileSystem::get_singleton()->is_importing()) {
+					_follow_disk();
+				}
 				_complete_syncs();
 			}
 

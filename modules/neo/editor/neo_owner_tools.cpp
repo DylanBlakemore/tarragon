@@ -50,6 +50,8 @@ void NeoOwner::_register_tools() {
 			"This server is the Godot engine process that owns this project. Several clients can use it at once and they share one engine. "
 			"The files on disk are the source of truth: edit scripts, scenes, resources and project.godot with your own file tools, then call neo_sync. "
 			"neo_sync imports new and changed assets, registers class_name classes, reloads what the engine has loaded, and returns script and import errors with file, line and column. "
+			"It also loads each changed scene and resource and reports, as errors of kind \"loss\", data in the file that the engine would silently drop: a property the class does not have, a change to a node that no longer exists, a reference to a missing file. "
+			"neo_sync never rewrites a project file. neo_format rewrites scenes and resources in the engine's own form. "
 			"No editor window needs focus and no restart is needed after an edit. "
 			"Paths are res:// paths. Call neo_class_info for the API of an engine class in this exact engine build before guessing a method name.");
 
@@ -65,7 +67,8 @@ void NeoOwner::_register_tools() {
 		tool.title = "Sync project files into the engine";
 		tool.description = "Bring the engine up to date with the project files on disk and report what changed. "
 						   "Call it after you create, edit, move or delete project files and before you run, inspect or test anything. "
-						   "Returns: changed and removed paths, imported files, classes added and removed, and errors (script parse and type errors, failed imports) each with path, line, column and message. "
+						   "Returns: changed and removed paths, imported files, classes added and removed, and errors (script parse and type errors, failed imports, scenes and resources that do not load or that hold data the engine drops) each with path and message, and line and column where there is one. "
+						   "\"unformatted\" lists changed scenes and resources that are valid and that the engine would write differently. "
 						   "\"ok\" is false when the project has errors. It validates the scripts that changed and the ones that already had errors; neo_check validates all of them.";
 		tool.input_schema = _schema(properties);
 		tool.method = "sync";
@@ -74,10 +77,28 @@ void NeoOwner::_register_tools() {
 		properties.erase("since");
 		tool.name = "neo_check";
 		tool.title = "Check every script";
-		tool.description = "Sync, then validate every script in the project. Use it before you call work done, and after a change to a class, signal or function that other scripts use. "
+		tool.description = "Sync, then validate every script and load every scene and resource in the project. Use it before you call work done, and after a change to a class, signal, function, node or property that other files use. "
 						   "Returns the same report as neo_sync with the errors of the whole project.";
 		tool.input_schema = _schema(properties);
 		tool.method = "check";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["paths"] = _string_list("res:// paths of .tscn and .tres files, or of folders. The whole project when omitted.");
+		properties["check"] = _property("boolean", "Only report which files would change. Nothing is written.");
+		properties["timeout_ms"] = _property("integer", "How long to wait for the sync that runs first. Default 600000.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_format";
+		tool.title = "Rewrite scenes and resources in the engine's form";
+		tool.description = "Sync, then rewrite .tscn and .tres files as the engine itself would save them: its property order, its defaults left out, ids and uids filled in. "
+						   "Use it on scenes and resources you wrote by hand, so that a later save from the editor changes nothing else. "
+						   "A file that holds data the engine would drop is left untouched and listed in \"skipped\" with the problems in \"errors\". So is a file with comment lines, which the engine cannot write back. "
+						   "Read a file again after formatting it before you edit it further.";
+		tool.input_schema = _schema(properties);
+		tool.method = "fmt";
 		server.add_tool(tool);
 	}
 

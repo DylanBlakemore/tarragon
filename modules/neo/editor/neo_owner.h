@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "neo_guard.h"
 #include "neo_project_lock.h"
 #include "neo_server.h"
 #include "neo_watcher.h"
@@ -15,7 +16,9 @@
 #include "core/templates/list.h"
 #include "editor/plugins/editor_plugin.h"
 
+class ConfirmationDialog;
 class EditorFileSystemDirectory;
+class Node;
 class ScriptLanguage;
 
 // The one process per project that owns the derived state under .godot/.
@@ -61,6 +64,9 @@ class NeoOwner : public EditorPlugin {
 		bool flushed = false; // The watcher has delivered everything written before this request.
 		bool resolved = false; // needs_gen is decided.
 		bool watcher_timed_out = false;
+		bool format = false; // "fmt": rewrite the named files in canonical form once in sync.
+		bool format_check = false;
+		PackedStringArray format_paths;
 		uint64_t needs_gen = 0;
 		uint64_t flush_deadline_msec = 0;
 		uint64_t deadline_msec = 0;
@@ -121,6 +127,65 @@ class NeoOwner : public EditorPlugin {
 	HashMap<String, Vector<Diagnostic>> script_warnings;
 	List<String> validate_queue;
 	HashSet<String> validate_queued;
+
+	/* Stage 2: safe writes and canonical form (neo_owner_guard.cpp) */
+
+	// What is known about one .tscn or .tres after it was last checked.
+	struct ResourceState {
+		Vector<NeoGuard::Issue> issues; // Data the file holds that a save would drop.
+		bool unformatted = false;
+	};
+
+	// What loading one .tscn or .tres and writing it back would do.
+	struct ResourceReport {
+		Vector<NeoGuard::Issue> issues;
+		bool has_comments = false; // The saver cannot keep ";" comments.
+		bool has_canonical = false;
+		bool canonical = false; // The file already is what the saver would write.
+		Vector<uint8_t> canonical_bytes;
+		String disk_md5;
+	};
+
+	List<String> resource_queue;
+	HashSet<String> resource_queued;
+	HashMap<String, ResourceState> resource_states;
+	// Files the owner wrote itself while formatting. Their watcher events are not changes.
+	HashMap<String, String> own_writes;
+	bool config_dirty[NeoGuard::CONFIG_MAX] = {};
+	bool follow_disk_requested = false;
+	Vector<String> changed_scenes; // Scenes a scan found changed and that still need applying.
+	HashSet<String> conflicts; // Open scenes with unsaved edits whose file changed.
+	ConfirmationDialog *refusal_dialog = nullptr;
+	Vector<NeoGuard::Refusal> refusals_shown;
+	static NeoOwner *serving_owner;
+
+	static bool _is_text_resource(const String &p_path);
+	void _queue_resource(const String &p_path);
+	void _collect_text_resources(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const;
+	void _inspect_resource(const String &p_path, ResourceReport &r_report);
+	bool _write_canonical(const String &p_path, const ResourceReport &p_report, String &r_error);
+	void _check_resource(const String &p_path);
+	void _process_resources();
+	void _after_scan_stage2();
+	bool _is_own_write(const String &p_path);
+	void _apply_disk_change(const String &p_path);
+	void _follow_disk();
+	void _apply_config_changes();
+	void _drain_guard();
+	static bool _hook_external_changes();
+	void _show_refusals(const Vector<NeoGuard::Refusal> &p_refusals);
+	Array _resolve_refusals(bool p_overwrite);
+	void _refusals_reload();
+	void _refusals_custom(const StringName &p_action);
+	Array _visible_dialogs() const;
+	void _append_resource_errors(Array &r_errors) const;
+	Dictionary _format(const PendingSync &p_sync);
+	static bool _value_from_params(const Dictionary &p_params, Variant::Type p_wanted, Variant &r_value, String &r_error);
+
+	void _project_command(const NeoServer::Request &p_request);
+	void _export_command(const NeoServer::Request &p_request);
+	void _scene_command(const NeoServer::Request &p_request);
+	void _debug_command(const NeoServer::Request &p_request);
 
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);

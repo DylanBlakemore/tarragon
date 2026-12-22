@@ -34,6 +34,7 @@
 #include "core/io/config_file.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
@@ -1438,6 +1439,9 @@ void DocumentEditorContainer::_resave_scripts(const String &p_str) {
 			_save_text_file(text_file, text_file->get_path());
 			break;
 		} else {
+			if (NeoHooks::overwrite_allowed) {
+				NeoHooks::overwrite_allowed(scr->get_path());
+			}
 			EditorNode::get_singleton()->save_resource(scr);
 		}
 		seb->tag_saved_version();
