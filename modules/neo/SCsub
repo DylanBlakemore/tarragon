@@ -27,5 +27,7 @@ if env.editor_build and os.path.exists(File("cli/neo_cli.cpp").srcnode().abspath
         else:
             env_cli.Append(LINKFLAGS=["-Wl,--subsystem,console"])
             env_cli.Append(LIBS=["ws2_32", "shell32"])
+    else:
+        env_cli.Append(LIBS=["pthread"])
     cli_obj = env_cli.Object("cli/neo_cli.cpp")
     env_cli.add_program("#bin/neo", cli_obj, PROGSUFFIX=cli_suffix)

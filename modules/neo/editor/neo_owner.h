@@ -121,7 +121,6 @@ class NeoOwner : public EditorPlugin {
 	HashMap<String, Vector<Diagnostic>> script_warnings;
 	List<String> validate_queue;
 	HashSet<String> validate_queued;
-	HashMap<String, ScriptLanguage *> script_extensions;
 
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);
@@ -156,6 +155,9 @@ class NeoOwner : public EditorPlugin {
 	Dictionary _status() const;
 	void _read_resource(const NeoServer::Request &p_request);
 	void _stat_file(const NeoServer::Request &p_request);
+	void _class_info(const NeoServer::Request &p_request);
+	// Lists the owner methods that MCP clients see as tools (neo_owner_tools.cpp).
+	void _register_tools();
 	static Variant _to_json(const Variant &p_value, int p_depth = 0);
 
 	void _on_sources_changed(bool p_exist);

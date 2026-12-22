@@ -33,6 +33,9 @@
 #include <windows.h>
 
 #include <shellapi.h>
+
+#include <fcntl.h>
+#include <io.h>
 typedef SOCKET socket_t;
 #else
 #include <arpa/inet.h>
@@ -40,6 +43,7 @@ typedef SOCKET socket_t;
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -80,8 +84,13 @@ static const char *USAGE =
 		"  read <path> [property ...]\n"
 		"                    A resource as the owner has it loaded.\n"
 		"  stat <path>       What the owner knows about one file.\n"
+		"  class <Name> [member] [--inherited] [--brief]\n"
+		"                    The documented API of an engine class in this build.\n"
 		"  call <method> [json-params]\n"
 		"                    Any owner method.\n"
+		"  mcp               Serve the Model Context Protocol on standard input and\n"
+		"                    output. The engine implements the protocol; this joins a\n"
+		"                    client to it. Any number can run against one project.\n"
 		"\n"
 		"The project is the nearest folder at or above the current one that holds\n"
 		"project.godot. Paths may be res:// paths or file paths.\n"
@@ -835,6 +844,286 @@ static Attempt request(const Endpoint &p_endpoint, const std::string &p_request,
 	return read == READ_LINE ? ATTEMPT_OK : ATTEMPT_LOST;
 }
 
+/* MCP bridge */
+
+// "neo mcp" joins an MCP client's standard input and output to the owner. The
+// owner speaks the protocol itself. This side carries lines, starts an owner
+// when none runs, and connects again when the owner is replaced, as happens
+// when an editor window takes over from a headless owner.
+
+struct Lock {
+#ifdef _WIN32
+	CRITICAL_SECTION section;
+	Lock() { InitializeCriticalSection(&section); }
+	void lock() { EnterCriticalSection(&section); }
+	void unlock() { LeaveCriticalSection(&section); }
+#else
+	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+	void lock() { pthread_mutex_lock(&mutex); }
+	void unlock() { pthread_mutex_unlock(&mutex); }
+#endif
+};
+
+struct Bridge {
+	std::string root;
+	bool no_start = false;
+	// Set once the client has done the "initialize" handshake of the protocol
+	// revisions before 2026-07-28. A new owner has to be told, since that
+	// handshake is the one piece of state those revisions keep per connection.
+	bool legacy = false;
+
+	Lock lock; // Guards the members below and standard output.
+	Connection connection;
+	bool connected = false;
+	uint64_t generation = 0;
+	std::vector<std::string> outstanding; // Ids of requests sent and not yet answered.
+};
+
+struct ReaderArgs {
+	Bridge *bridge = nullptr;
+	socket_t socket = INVALID_SOCKET;
+	uint64_t generation = 0;
+};
+
+// Caller holds the lock.
+static void write_client(const std::string &p_line) {
+	fwrite(p_line.data(), 1, p_line.size(), stdout);
+	fputc('\n', stdout);
+	fflush(stdout);
+}
+
+static std::string error_line(const std::string &p_raw_id, const std::string &p_message) {
+	return "{\"jsonrpc\":\"2.0\",\"id\":" + p_raw_id + ",\"error\":{\"code\":-32000,\"message\":" + json_escape(p_message) + "}}";
+}
+
+static void reader_main(ReaderArgs *p_args) {
+	Bridge *bridge = p_args->bridge;
+	Connection reading;
+	reading.socket = p_args->socket;
+
+	std::string line;
+	while (true) {
+		const ReadResult read = read_line(reading, line, now_ms() + 3600000);
+		if (read == READ_TIMEOUT) {
+			continue;
+		}
+		if (read == READ_CLOSED) {
+			break;
+		}
+		std::string raw;
+		const bool is_response = !find_member(line, "method", raw) && find_member(line, "id", raw);
+		bridge->lock.lock();
+		if (is_response) {
+			for (size_t i = 0; i < bridge->outstanding.size(); i++) {
+				if (bridge->outstanding[i] == raw) {
+					bridge->outstanding.erase(bridge->outstanding.begin() + i);
+					break;
+				}
+			}
+		}
+		write_client(line);
+		bridge->lock.unlock();
+	}
+
+	// The owner went away. Every request it had not answered gets an answer
+	// here, so the client does not wait for ever.
+	reading.socket = INVALID_SOCKET; // The bridge's connection closes the socket.
+	bridge->lock.lock();
+	if (bridge->generation == p_args->generation) {
+		bridge->connection.close();
+		bridge->connected = false;
+		for (const std::string &id : bridge->outstanding) {
+			write_client(error_line(id, "The engine process that owns this project stopped or was replaced while this request was running. Send the request again."));
+		}
+		bridge->outstanding.clear();
+	}
+	bridge->lock.unlock();
+	delete p_args;
+}
+
+#ifdef _WIN32
+static DWORD WINAPI reader_entry(LPVOID p_args) {
+	reader_main(static_cast<ReaderArgs *>(p_args));
+	return 0;
+}
+#else
+static void *reader_entry(void *p_args) {
+	reader_main(static_cast<ReaderArgs *>(p_args));
+	return nullptr;
+}
+#endif
+
+// Opens an MCP connection to the owner at p_endpoint.
+static Attempt open_mcp(const Endpoint &p_endpoint, bool p_legacy, Connection &r_connection, int64_t p_deadline_ms) {
+	if (!connect_loopback(r_connection, p_endpoint.port)) {
+		return ATTEMPT_NO_OWNER;
+	}
+	const std::string hello = "{\"neo\":1,\"token\":" + json_escape(p_endpoint.token) + ",\"mcp\":true,\"legacy\":" + (p_legacy ? "true" : "false") + "}\n";
+	if (!send_all(r_connection, hello)) {
+		return ATTEMPT_NO_OWNER;
+	}
+	std::string line;
+	const ReadResult read = read_line(r_connection, line, p_deadline_ms);
+	if (read == READ_TIMEOUT) {
+		return ATTEMPT_TIMEOUT;
+	}
+	std::string ok;
+	if (read == READ_CLOSED || !find_member(line, "ok", ok) || ok != "true") {
+		return ATTEMPT_NO_OWNER;
+	}
+	return ATTEMPT_OK;
+}
+
+static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
+	p_bridge.lock.lock();
+	const bool already = p_bridge.connected;
+	p_bridge.lock.unlock();
+	if (already) {
+		return true;
+	}
+
+	const int64_t deadline = now_ms() + 120000;
+	Connection connection;
+	Endpoint endpoint = read_endpoint(p_bridge.root);
+	Attempt attempt = endpoint.valid ? open_mcp(endpoint, p_bridge.legacy, connection, deadline) : ATTEMPT_NO_OWNER;
+
+	if (attempt == ATTEMPT_NO_OWNER) {
+		if (p_bridge.no_start) {
+			r_error = "No engine process owns this project and --no-start was given.";
+			return false;
+		}
+		const std::string engine = find_engine();
+		if (engine.empty() || !file_exists(engine)) {
+			r_error = "No engine process owns this project and no editor binary was found to start one. Set NEO_ENGINE to the neogodot editor binary.";
+			return false;
+		}
+		Child child;
+		if (!spawn_owner(engine, p_bridge.root, child, r_error)) {
+			return false;
+		}
+		int64_t child_gone_at = 0;
+		while (attempt == ATTEMPT_NO_OWNER) {
+			sleep_ms(50);
+			endpoint = read_endpoint(p_bridge.root);
+			if (endpoint.valid) {
+				attempt = open_mcp(endpoint, p_bridge.legacy, connection, deadline);
+			}
+			if (attempt == ATTEMPT_NO_OWNER && child.poll()) {
+				if (child_gone_at == 0) {
+					child_gone_at = now_ms();
+				} else if (now_ms() - child_gone_at > 15000) {
+					r_error = "The engine process ended with code " + std::to_string(child.exit_code) + " and no other owner answered. End of .godot/neo/owner.log:\n" + log_tail(p_bridge.root);
+					return false;
+				}
+			}
+			if (attempt == ATTEMPT_NO_OWNER && now_ms() >= deadline) {
+				attempt = ATTEMPT_TIMEOUT;
+			}
+		}
+	}
+	if (attempt != ATTEMPT_OK) {
+		r_error = "The engine process did not answer within two minutes.";
+		return false;
+	}
+
+	ReaderArgs *args = new ReaderArgs;
+	args->bridge = &p_bridge;
+	args->socket = connection.socket;
+
+	p_bridge.lock.lock();
+	p_bridge.connection.close();
+	p_bridge.connection.socket = connection.socket;
+	p_bridge.connection.buffer.clear();
+	connection.socket = INVALID_SOCKET;
+	p_bridge.connected = true;
+	args->generation = ++p_bridge.generation;
+	p_bridge.lock.unlock();
+
+#ifdef _WIN32
+	HANDLE thread = CreateThread(nullptr, 0, reader_entry, args, 0, nullptr);
+	if (thread) {
+		CloseHandle(thread);
+	}
+#else
+	pthread_t thread;
+	if (pthread_create(&thread, nullptr, reader_entry, args) == 0) {
+		pthread_detach(thread);
+	}
+#endif
+	return true;
+}
+
+static bool read_stdin_line(std::string &r_line) {
+	r_line.clear();
+	char chunk[65536];
+	while (fgets(chunk, sizeof(chunk), stdin)) {
+		r_line += chunk;
+		if (!r_line.empty() && r_line.back() == '\n') {
+			break;
+		}
+	}
+	if (r_line.empty()) {
+		return false; // End of input.
+	}
+	while (!r_line.empty() && (r_line.back() == '\n' || r_line.back() == '\r')) {
+		r_line.pop_back();
+	}
+	return true;
+}
+
+static int run_mcp(const std::string &p_root, bool p_no_start) {
+#ifdef _WIN32
+	// No newline translation in either direction.
+	_setmode(_fileno(stdin), _O_BINARY);
+	_setmode(_fileno(stdout), _O_BINARY);
+#endif
+	Bridge bridge;
+	bridge.root = p_root;
+	bridge.no_start = p_no_start;
+
+	std::string line;
+	while (read_stdin_line(line)) {
+		if (line.empty()) {
+			continue;
+		}
+		std::string method;
+		std::string id;
+		const bool has_method = find_member(line, "method", method);
+		const bool is_request = has_method && find_member(line, "id", id) && id != "null";
+		if (has_method && unquote(method) == "initialize") {
+			bridge.legacy = true;
+		}
+
+		std::string error;
+		if (!ensure_connected(bridge, error)) {
+			if (is_request) {
+				bridge.lock.lock();
+				write_client(error_line(id, error));
+				bridge.lock.unlock();
+			}
+			continue;
+		}
+
+		bridge.lock.lock();
+		bool sent = bridge.connected;
+		if (sent) {
+			if (is_request) {
+				bridge.outstanding.push_back(id);
+			}
+			sent = send_all(bridge.connection, line + "\n");
+			if (!sent && is_request) {
+				bridge.outstanding.pop_back();
+			}
+		}
+		if (!sent && is_request) {
+			write_client(error_line(id, "The engine process that owns this project went away. Send the request again."));
+		}
+		bridge.lock.unlock();
+	}
+	// The client closed its end. The owner stays up for other clients.
+	return EXIT_OK;
+}
+
 static int run(const std::vector<std::string> &p_args) {
 	std::string project;
 	int64_t timeout_ms = -1;
@@ -876,16 +1165,26 @@ static int run(const std::vector<std::string> &p_args) {
 		return emit_error(EXIT_USAGE, "No project.godot at or above " + absolute_path(project.empty() ? "." : project) + ". Run inside a project or pass --project <dir>.");
 	}
 
+	if (command == "mcp") {
+		return run_mcp(root, no_start);
+	}
+
 	// Positional arguments and flags of the command.
 	std::vector<std::string> positional;
 	bool full = false;
 	bool warnings = false;
 	bool force = false;
+	bool inherited = false;
+	bool brief = false;
 	std::string since;
 	for (size_t i = 1; i < words.size(); i++) {
 		const std::string &word = words[i];
 		if (word == "--full") {
 			full = true;
+		} else if (word == "--inherited") {
+			inherited = true;
+		} else if (word == "--brief") {
+			brief = true;
 		} else if (word == "--warnings") {
 			warnings = true;
 		} else if (word == "--force") {
@@ -959,6 +1258,21 @@ static int run(const std::vector<std::string> &p_args) {
 		}
 		method = "fs.stat";
 		add_param("path", json_escape(to_res_path(positional[0], root)));
+	} else if (command == "class") {
+		if (positional.empty() || positional.size() > 2) {
+			return emit_error(EXIT_USAGE, "Usage: neo class <Name> [member] [--inherited] [--brief]");
+		}
+		method = "class.info";
+		add_param("class", json_escape(positional[0]));
+		if (positional.size() == 2) {
+			add_param("member", json_escape(positional[1]));
+		}
+		if (inherited) {
+			add_param("inherited", "true");
+		}
+		if (brief) {
+			add_param("descriptions", "false");
+		}
 	} else if (command == "call") {
 		if (positional.empty() || positional.size() > 2) {
 			return emit_error(EXIT_USAGE, "Usage: neo call <method> [json-params]");

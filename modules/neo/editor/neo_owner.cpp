@@ -15,6 +15,7 @@
 #include "core/io/resource_uid.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/editor_language.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/variant/variant_parser.h"
@@ -140,10 +141,19 @@ void NeoOwner::_start_serving() {
 	OS::get_singleton()->get_entropy(bytes, sizeof(bytes));
 	token = String::hex_encode_buffer(bytes, sizeof(bytes));
 
+	_register_tools();
 	if (server.listen(token) != OK) {
 		ERR_PRINT("neo: could not open a loopback port. The neo client will not reach this process.");
 		return;
 	}
+
+	Dictionary static_status;
+	static_status["pid"] = OS::get_singleton()->get_process_id();
+	static_status["mode"] = role == ROLE_GUI ? "gui" : "headless";
+	static_status["project"] = root_dir;
+	static_status["port"] = server.get_port();
+	static_status["engine"] = Engine::get_singleton()->get_version_info().get("string", "");
+	server.set_static_status(static_status);
 
 	if (watcher.start(root_dir) != OK) {
 		print_line("neo: no native file watcher here, polling once a second instead.");
@@ -596,18 +606,7 @@ void NeoOwner::_update_classes() {
 /* Script diagnostics */
 
 ScriptLanguage *NeoOwner::_language_for(const String &p_path) {
-	if (script_extensions.is_empty()) {
-		for (int i = 0; i < ScriptServer::get_language_count(); i++) {
-			ScriptLanguage *language = ScriptServer::get_language(i);
-			List<String> extensions;
-			language->get_recognized_extensions(&extensions);
-			for (const String &extension : extensions) {
-				script_extensions[extension.to_lower()] = language;
-			}
-		}
-	}
-	ScriptLanguage **language = script_extensions.getptr(p_path.get_extension().to_lower());
-	return language ? *language : nullptr;
+	return ScriptServer::get_language_for_extension(p_path.get_extension().to_lower());
 }
 
 void NeoOwner::_queue_validation(const String &p_path) {
@@ -635,14 +634,14 @@ void NeoOwner::_validate(const String &p_path) {
 		diagnostic.message = "Could not read the file.";
 		errors.push_back(diagnostic);
 	} else {
-		List<ScriptLanguage::ScriptError> script_errors_found;
-		List<ScriptLanguage::Warning> warnings_found;
-		const bool valid = language->validate(source, p_path, nullptr, &script_errors_found, &warnings_found);
+		List<EditorLanguage::ScriptError> script_errors_found;
+		List<EditorLanguage::Warning> warnings_found;
+		const bool valid = language->get_editor_language()->validate(source, p_path, &script_errors_found, &warnings_found, nullptr, nullptr);
 
-		for (const ScriptLanguage::ScriptError &E : script_errors_found) {
+		for (const EditorLanguage::ScriptError &E : script_errors_found) {
 			Diagnostic diagnostic;
-			diagnostic.line = E.line;
-			diagnostic.column = E.column;
+			diagnostic.line = E.start_line;
+			diagnostic.column = E.start_column;
 			// An error can sit in a file this script depends on.
 			diagnostic.message = (E.path.is_empty() || E.path == p_path) ? E.message : vformat("%s (in %s)", E.message, E.path);
 			errors.push_back(diagnostic);
@@ -652,7 +651,7 @@ void NeoOwner::_validate(const String &p_path) {
 			diagnostic.message = "The script failed validation and the language reported no detail.";
 			errors.push_back(diagnostic);
 		}
-		for (const ScriptLanguage::Warning &W : warnings_found) {
+		for (const EditorLanguage::Warning &W : warnings_found) {
 			Diagnostic diagnostic;
 			diagnostic.line = W.start_line;
 			diagnostic.code = W.string_code;
@@ -1062,7 +1061,7 @@ void NeoOwner::_read_resource(const NeoServer::Request &p_request) {
 
 	Ref<Script> script = resource;
 	if (script.is_valid()) {
-		result["valid"] = script->is_valid();
+		result["valid"] = script->is_script_valid();
 		result["source_code"] = script->get_source_code();
 		HashMap<StringName, Variant> constants;
 		script->get_constants(&constants);
@@ -1130,6 +1129,8 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		_read_resource(p_request);
 	} else if (method == "fs.stat") {
 		_stat_file(p_request);
+	} else if (method == "class.info") {
+		_class_info(p_request);
 	} else if (method == "stop") {
 		if (role == ROLE_GUI && !bool(p_request.params.get("force", false))) {
 			server.reply_error(p_request.client, p_request.id, NeoServer::RPC_REFUSED, "The owner is the editor window. Close the window, or pass --force to quit it without saving.", NeoServer::EXIT_UNAVAILABLE);
@@ -1156,7 +1157,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, resource.read, fs.stat, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, resource.read, fs.stat, class.info, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 
