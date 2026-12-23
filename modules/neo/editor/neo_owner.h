@@ -7,6 +7,7 @@
 #pragma once
 
 #include "neo_guard.h"
+#include "neo_index.h"
 #include "neo_project_lock.h"
 #include "neo_server.h"
 #include "neo_watcher.h"
@@ -67,6 +68,14 @@ class NeoOwner : public EditorPlugin {
 		bool format = false; // "fmt": rewrite the named files in canonical form once in sync.
 		bool format_check = false;
 		PackedStringArray format_paths;
+		// A command that runs once the project is in sync: mv, cp, rm, rename,
+		// doctor, refs. When it wrote files the sync runs a second time, so that
+		// the answer describes the project as the command left it.
+		String op;
+		Dictionary op_params;
+		bool op_done = false;
+		bool op_wrote = false;
+		Dictionary op_result;
 		uint64_t needs_gen = 0;
 		uint64_t flush_deadline_msec = 0;
 		uint64_t deadline_msec = 0;
@@ -186,6 +195,55 @@ class NeoOwner : public EditorPlugin {
 	void _export_command(const NeoServer::Request &p_request);
 	void _scene_command(const NeoServer::Request &p_request);
 	void _debug_command(const NeoServer::Request &p_request);
+
+	/* Stage 3: identity and refactors (neo_owner_refactor.cpp, neo_owner_rename.cpp) */
+
+	// What a command is about to write into project files.
+	struct Rewrite {
+		HashMap<String, Vector<NeoScan::Edit>> edits; // By file, as the file is named before the command.
+		HashMap<String, String> expect; // The md5 of each file when its edits were worked out.
+		HashMap<String, HashMap<String, String>> binary; // For a binary resource: dependency path, old to new.
+		Array listed; // One entry for each edit, for the answer.
+	};
+	// A file as it was before a command wrote it, so that a command that fails
+	// half way can put it back.
+	struct Written {
+		String path;
+		String text;
+		bool bom = false;
+	};
+
+	NeoIndex index;
+	// Moves made outside neo that left references to the old path: old to new.
+	HashMap<String, String> observed_moves;
+
+	void _arm_flush(PendingSync &r_sync);
+	void _after_scan_stage3();
+	void _adopt_sidecars();
+	void _append_reference_errors(Array &r_errors);
+	Dictionary _run_operation(PendingSync &r_sync);
+
+	static String _res_path(const Variant &p_value);
+	static String _map_path(const String &p_path, const HashMap<String, String> &p_files, const HashMap<String, String> &p_folders);
+	static Dictionary _site_entry(const String &p_holder, const NeoIndex::Site &p_site);
+	static Dictionary _refusal(const String &p_message);
+	void _list_folder(const String &p_dir, Vector<String> &r_files, Vector<String> &r_folders) const;
+	bool _unsaved_in_editor(const String &p_path) const;
+	void _add_edit(Rewrite &r_rewrite, const String &p_file, int p_start, int p_end, const String &p_text, int p_line, const String &p_kind, const String &p_from);
+	bool _apply_rewrite(const Rewrite &p_rewrite, Vector<Written> &r_written, String &r_error);
+	void _restore(const Vector<Written> &p_written);
+	Array _rewrite_summary(const Rewrite &p_rewrite, int &r_count) const;
+	void _files_moved(const HashMap<String, String> &p_files, const HashMap<String, String> &p_folders);
+	void _forget_paths(const Vector<String> &p_paths);
+	void _plan_paths(const HashMap<String, String> &p_files, const HashMap<String, String> &p_folders, Rewrite &r_rewrite, Array &r_mentions, Array &r_unverified);
+	void _plan_list_cleanup(const String &p_file, const HashSet<String> &p_removed, const HashSet<String> &p_removed_folders, Rewrite &r_rewrite, Array &r_cleaned, HashSet<String> &r_handled);
+
+	Dictionary _op_refs(const Dictionary &p_params);
+	Dictionary _op_move(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_copy(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_remove(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_doctor(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_rename(const Dictionary &p_params, bool &r_wrote);
 
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);

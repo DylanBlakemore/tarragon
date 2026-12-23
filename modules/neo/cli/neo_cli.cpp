@@ -83,6 +83,28 @@ static const char *USAGE =
 		"                    the engine's own form. Paths are files or folders; the\n"
 		"                    whole project without one. --check writes nothing and\n"
 		"                    exits 1 when a file would change.\n"
+		"  refs <path>       Every place that refers to a file or to anything under a\n"
+		"                    folder, with file and line, and what the file refers to.\n"
+		"  mv [--dry-run] <from> [from ...] <to>\n"
+		"                    Move or rename files and folders. Sidecars follow, UIDs\n"
+		"                    stay, and every reference in scripts, scenes, resources,\n"
+		"                    project.godot and export presets is rewritten.\n"
+		"  cp [--dry-run] <from> <to>\n"
+		"                    Copy a file or folder. The copies get UIDs of their own\n"
+		"                    and references between copied files lead to the copies.\n"
+		"  rm [--force] [--permanent] [--dry-run] <path> [path ...]\n"
+		"                    Delete files and folders. Refuses and lists the referrers\n"
+		"                    while something still refers to them; --force deletes\n"
+		"                    anyway. Goes to the trash unless --permanent is given.\n"
+		"  rename [--dry-run] <kind> <from> <to>\n"
+		"                    Rename a class, property, signal, method, autoload,\n"
+		"                    action or group and rewrite its uses. A member is written\n"
+		"                    Class.member or res://script.gd:member.\n"
+		"  rename [--dry-run] node <scene> <node-path> <new-name>\n"
+		"                    Rename a node and rewrite the node paths that name it.\n"
+		"  doctor [--fix] [path ...]\n"
+		"                    Find references and UIDs that no longer hold. --fix\n"
+		"                    repairs the ones that have one right answer.\n"
 		"  status            What the owner is doing. Does not start one.\n"
 		"  serve             Start a headless owner if none is running.\n"
 		"  stop [--force]    Stop the owner. --force also quits an editor window.\n"
@@ -1182,6 +1204,9 @@ static int run(const std::vector<std::string> &p_args) {
 	bool inherited = false;
 	bool brief = false;
 	bool check_only = false;
+	bool dry_run = false;
+	bool fix = false;
+	bool permanent = false;
 	std::string since;
 	for (size_t i = 1; i < words.size(); i++) {
 		const std::string &word = words[i];
@@ -1193,6 +1218,12 @@ static int run(const std::vector<std::string> &p_args) {
 			brief = true;
 		} else if (word == "--check") {
 			check_only = true;
+		} else if (word == "--dry-run") {
+			dry_run = true;
+		} else if (word == "--fix") {
+			fix = true;
+		} else if (word == "--permanent") {
+			permanent = true;
 		} else if (word == "--warnings") {
 			warnings = true;
 		} else if (word == "--force") {
@@ -1250,6 +1281,81 @@ static int run(const std::vector<std::string> &p_args) {
 		}
 		if (timeout_ms > 0) {
 			add_param("timeout_ms", std::to_string(timeout_ms));
+		}
+	} else if (command == "refs") {
+		if (positional.size() != 1) {
+			return emit_error(EXIT_USAGE, "Usage: neo refs <path>");
+		}
+		method = "refs";
+		long_running = true;
+		add_param("path", json_escape(to_res_path(positional[0], root)));
+	} else if (command == "mv" || command == "cp") {
+		if (positional.size() < 2 || (command == "cp" && positional.size() != 2)) {
+			return emit_error(EXIT_USAGE, command == "mv" ? "Usage: neo mv [--dry-run] <from> [from ...] <to>" : "Usage: neo cp [--dry-run] <from> <to>");
+		}
+		method = command;
+		long_running = true;
+		if (positional.size() == 2) {
+			add_param("from", json_escape(to_res_path(positional[0], root)));
+		} else {
+			std::string list = "[";
+			for (size_t i = 0; i + 1 < positional.size(); i++) {
+				list += (i > 0 ? "," : "") + json_escape(to_res_path(positional[i], root));
+			}
+			add_param("from", list + "]");
+		}
+		add_param("to", json_escape(to_res_path(positional.back(), root)));
+		if (dry_run) {
+			add_param("dry_run", "true");
+		}
+	} else if (command == "rm") {
+		if (positional.empty()) {
+			return emit_error(EXIT_USAGE, "Usage: neo rm [--force] [--permanent] [--dry-run] <path> [path ...]");
+		}
+		method = "rm";
+		long_running = true;
+		std::string list = "[";
+		for (size_t i = 0; i < positional.size(); i++) {
+			list += (i > 0 ? "," : "") + json_escape(to_res_path(positional[i], root));
+		}
+		add_param("paths", list + "]");
+		if (force) {
+			add_param("force", "true");
+		}
+		if (permanent) {
+			add_param("permanent", "true");
+		}
+		if (dry_run) {
+			add_param("dry_run", "true");
+		}
+	} else if (command == "rename") {
+		const bool node = !positional.empty() && positional[0] == "node";
+		if (positional.size() != (node ? 4u : 3u)) {
+			return emit_error(EXIT_USAGE, "Usage: neo rename [--dry-run] <class|property|signal|method|autoload|action|group> <from> <to>\n       neo rename [--dry-run] node <scene> <node-path> <new-name>");
+		}
+		method = "rename";
+		long_running = true;
+		add_param("kind", json_escape(positional[0]));
+		if (node) {
+			add_param("scene", json_escape(to_res_path(positional[1], root)));
+		}
+		add_param("from", json_escape(positional[node ? 2 : 1]));
+		add_param("to", json_escape(positional[node ? 3 : 2]));
+		if (dry_run) {
+			add_param("dry_run", "true");
+		}
+	} else if (command == "doctor") {
+		method = "doctor";
+		long_running = true;
+		if (fix) {
+			add_param("fix", "true");
+		}
+		if (!positional.empty()) {
+			std::string list = "[";
+			for (size_t i = 0; i < positional.size(); i++) {
+				list += (i > 0 ? "," : "") + json_escape(to_res_path(positional[i], root));
+			}
+			add_param("paths", list + "]");
 		}
 	} else if (command == "status") {
 		method = "status";

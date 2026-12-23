@@ -466,6 +466,7 @@ void NeoOwner::_schedule() {
 		for (const String &path : scripts) {
 			_queue_validation(path);
 		}
+		index.refresh();
 	}
 
 	if (scan_in_flight) {
@@ -527,6 +528,8 @@ void NeoOwner::_schedule() {
 }
 
 void NeoOwner::_start_scan() {
+	_adopt_sidecars();
+
 	Vector<String> paths;
 	for (const String &path : dirty_paths) {
 		paths.push_back(path);
@@ -590,6 +593,7 @@ void NeoOwner::_finish_scan() {
 		_queue_validation(path);
 	}
 	_after_scan_stage2();
+	_after_scan_stage3();
 	inflight_paths.clear();
 
 	// A fix in one script can clear an error reported in another.
@@ -763,6 +767,9 @@ void NeoOwner::_request_sync(const NeoServer::Request &p_request, bool p_check_a
 				sync.format_paths.push_back(String(path).trim_suffix("/"));
 			}
 		}
+	} else if (p_request.method != "sync" && p_request.method != "check") {
+		sync.op = p_request.method;
+		sync.op_params = p_request.params;
 	}
 	sync.full_scan = p_request.params.get("full", false);
 	sync.want_warnings = p_request.params.get("warnings", false);
@@ -773,20 +780,25 @@ void NeoOwner::_request_sync(const NeoServer::Request &p_request, bool p_check_a
 	const int64_t timeout = p_request.params.get("timeout_ms", int64_t(DEFAULT_SYNC_TIMEOUT_MSEC));
 	sync.deadline_msec = now + uint64_t(CLAMP(timeout, int64_t(1000), int64_t(60 * 60 * 1000)));
 
-	// Write a marker inside the watched tree. File events arrive in the order they
-	// happened, so once the watcher reports the marker it has reported every write
-	// made before this request.
-	sync.flush_id = next_flush_id++;
-	sync.flush_deadline_msec = now + FLUSH_TIMEOUT_MSEC;
-	Ref<FileAccess> marker = FileAccess::open(data_dir.path_join("flush-" + itos(sync.flush_id)), FileAccess::WRITE);
+	_arm_flush(sync);
+	pending.push_back(sync);
+}
+
+// Writes a marker inside the watched tree. File events arrive in the order they
+// happened, so once the watcher reports the marker it has reported every write
+// made before this point.
+void NeoOwner::_arm_flush(PendingSync &r_sync) {
+	r_sync.flushed = false;
+	r_sync.resolved = false;
+	r_sync.flush_id = next_flush_id++;
+	r_sync.flush_deadline_msec = _now_msec() + FLUSH_TIMEOUT_MSEC;
+	Ref<FileAccess> marker = FileAccess::open(data_dir.path_join("flush-" + itos(r_sync.flush_id)), FileAccess::WRITE);
 	if (marker.is_valid()) {
 		marker->store_string("1");
 	} else {
-		sync.flushed = true;
-		sync.full_scan = true;
+		r_sync.flushed = true;
+		r_sync.full_scan = true;
 	}
-
-	pending.push_back(sync);
 }
 
 void NeoOwner::_complete_syncs() {
@@ -816,8 +828,37 @@ void NeoOwner::_complete_syncs() {
 		}
 		ready = ready && validate_queue.is_empty() && resource_queue.is_empty();
 
+		if (ready && !sync.op.is_empty() && !sync.op_done) {
+			sync.op_result = _run_operation(sync);
+			sync.op_done = true;
+			if (sync.op_wrote) {
+				// What the command wrote is scanned before the answer goes out.
+				sync.full_scan = true;
+				_arm_flush(sync);
+				waiting.push_back(sync);
+				continue;
+			}
+		}
+
 		if (ready) {
-			const Dictionary result = sync.format ? _format(sync) : _build_sync_result(sync);
+			Dictionary result;
+			if (sync.format) {
+				result = _format(sync);
+			} else if (!sync.op.is_empty()) {
+				result = sync.op_result;
+				if (sync.op_wrote) {
+					// The state of the project after the command.
+					const Dictionary state = _build_sync_result(sync);
+					result["errors"] = state["errors"];
+					result["imported"] = state["imported"];
+					result["classes"] = state["classes"];
+					result["cursor"] = state["cursor"];
+				} else {
+					result["cursor"] = next_seq - 1;
+				}
+			} else {
+				result = _build_sync_result(sync);
+			}
 			server.reply(sync.client, sync.id, result, bool(result["ok"]) ? NeoServer::EXIT_OK : NeoServer::EXIT_PROJECT_ERRORS);
 		} else if (now >= sync.deadline_msec) {
 			server.reply_error(sync.client, sync.id, NeoServer::RPC_TIMEOUT, "Timed out waiting for the project to become idle. Call status to see what the owner is doing.", NeoServer::EXIT_TIMEOUT);
@@ -846,6 +887,7 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	Array save_refused;
 	Array dialogs;
 	Array settings;
+	Array moved;
 
 	for (const JournalEntry &entry : journal) {
 		if (entry.seq <= since) {
@@ -871,6 +913,11 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 			if (!list.has(entry.path)) {
 				list.push_back(entry.path);
 			}
+		} else if (entry.kind == "moved") {
+			Dictionary item;
+			item["from"] = entry.path;
+			item["to"] = entry.detail;
+			moved.push_back(item);
 		} else if (entry.kind == "save_refused") {
 			Dictionary item;
 			item["path"] = entry.path;
@@ -935,6 +982,7 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 		errors.push_back(item);
 	}
 	_append_resource_errors(errors);
+	_append_reference_errors(errors);
 
 	// Changed files that the engine would write differently. Nothing is wrong
 	// with them, and "fmt" rewrites them.
@@ -1010,6 +1058,9 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	}
 	if (!reloaded.is_empty()) {
 		result["reloaded"] = reloaded;
+	}
+	if (!moved.is_empty()) {
+		result["moved"] = moved;
 	}
 	if (!settings.is_empty()) {
 		result["settings_reloaded"] = settings;
@@ -1239,7 +1290,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		_request_sync(p_request, false);
 	} else if (method == "check") {
 		_request_sync(p_request, true);
-	} else if (method == "fmt") {
+	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor") {
 		_request_sync(p_request, false);
 	} else if (method == "project.get" || method == "project.set") {
 		_project_command(p_request);
@@ -1281,7 +1332,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 

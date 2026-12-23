@@ -457,6 +457,25 @@ void NeoGuard::adopt(const String &p_path) {
 	_hook_resource_saved(p_path);
 }
 
+void NeoGuard::moved(const String &p_from, const String &p_to) {
+	ERR_FAIL_NULL(state);
+	MutexLock lock(state->mutex);
+	if (state->seen.has(p_from)) {
+		state->seen[p_to] = state->seen[p_from];
+		state->seen.erase(p_from);
+	}
+	if (state->parse_issues.has(p_from)) {
+		state->parse_issues[p_to] = state->parse_issues[p_from];
+		state->parse_issues.erase(p_from);
+	}
+	if (state->instance_issues.has(p_from)) {
+		state->instance_issues[p_to] = state->instance_issues[p_from];
+		state->instance_issues.erase(p_from);
+	}
+	state->allowed.erase(p_from);
+	state->blocks.erase(p_from);
+}
+
 void NeoGuard::allow_overwrite(const String &p_path) {
 	ERR_FAIL_NULL(state);
 	const String path = _tracked(p_path);

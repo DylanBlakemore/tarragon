@@ -233,6 +233,25 @@ def run(neo, engine, project):
         ],
     )
 
+    stage3 = {"neo_refs", "neo_move", "neo_copy", "neo_remove", "neo_rename", "neo_doctor"}
+    found = a.call("neo_refs", {"path": "res://data/enemy_data.gd"})
+    referrers = [(r.get("path"), r.get("kind")) for r in structured(found).get("references", [])]
+    dry_move = a.call("neo_move", {"from": ["res://data/enemy_data.gd"], "to": "res://types/enemy_data.gd", "dry_run": True})
+    dry_rename = a.call("neo_rename", {"kind": "class", "from": "EnemyData", "to": "FoeData", "dry_run": True})
+    refused = a.call("neo_move", {"from": ["res://data/nothing.gd"], "to": "res://types/nothing.gd"})
+    doctor = a.call("neo_doctor")
+    check(
+        "tools/call for the stage 3 tools",
+        [
+            ("they are listed: %s" % sorted(stage3 & set(names)), stage3 <= set(names)),
+            ("neo_refs finds the resource that uses a script: %s" % referrers, referrers == [("res://data/slime.tres", "ext_resource")]),
+            ("neo_move with dry_run plans the edit and moves nothing", structured(dry_move).get("ok") is True and structured(dry_move).get("references") == 1 and os.path.exists(os.path.join(project, "data", "enemy_data.gd")) and not os.path.exists(os.path.join(project, "types"))),
+            ("neo_rename with dry_run plans the script and the resource: %s" % [f.get("path") for f in structured(dry_rename).get("rewritten", [])], [f.get("path") for f in structured(dry_rename).get("rewritten", [])] == ["res://data/enemy_data.gd", "res://data/slime.tres"]),
+            ("a refused move is a result with ok false and its reason: %s" % structured(refused).get("message"), structured(refused).get("ok") is False and (refused.get("result") or {}).get("isError") is False and "does not exist" in (structured(refused).get("message") or "")),
+            ("neo_doctor finds nothing wrong in the fixture: %s" % structured(doctor).get("counts"), structured(doctor).get("ok") is True and structured(doctor).get("findings") == []),
+        ],
+    )
+
     # A second client, of an earlier protocol revision, on the same engine.
     b = Client(neo, engine, project, modern=False)
     init = b.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "old", "version": "1"}})

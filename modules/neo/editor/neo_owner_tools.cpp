@@ -52,6 +52,8 @@ void NeoOwner::_register_tools() {
 			"neo_sync imports new and changed assets, registers class_name classes, reloads what the engine has loaded, and returns script and import errors with file, line and column. "
 			"It also loads each changed scene and resource and reports, as errors of kind \"loss\", data in the file that the engine would silently drop: a property the class does not have, a change to a node that no longer exists, a reference to a missing file. "
 			"neo_sync never rewrites a project file. neo_format rewrites scenes and resources in the engine's own form. "
+			"Move, copy, delete and rename with neo_move, neo_copy, neo_remove and neo_rename instead of a shell: they keep UIDs and rewrite every reference. "
+			"A move made in a shell or by git is noticed by neo_sync, which reports the references it broke; neo_doctor with fix repairs them. "
 			"No editor window needs focus and no restart is needed after an edit. "
 			"Paths are res:// paths. Call neo_class_info for the API of an engine class in this exact engine build before guessing a method name.");
 
@@ -99,6 +101,117 @@ void NeoOwner::_register_tools() {
 						   "Read a file again after formatting it before you edit it further.";
 		tool.input_schema = _schema(properties);
 		tool.method = "fmt";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["path"] = _property("string", "res:// path of a file or a folder.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_refs";
+		tool.title = "Who refers to a file";
+		tool.description = "Every place in the project that refers to a file, or to anything under a folder: ext_resource lines of scenes and resources, preload and load calls, extends, shader includes, path strings in scripts and properties, uid:// references, project.godot, export presets. "
+						   "Each has the referring file, the line, the kind and the text as written. For a file it also returns \"uses\": what the file itself refers to and whether each target exists. "
+						   "Use it before you move or delete something, and to find what loads a scene or script. Paths built at run time are marked \"dynamic\".";
+		tool.input_schema = _schema(properties, { "path" });
+		tool.method = "refs";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		Dictionary from = _string_list("res:// paths of the files or folders to move. With more than one, \"to\" is the folder they go into.");
+		properties["from"] = from;
+		properties["to"] = _property("string", "The new res:// path. When it is an existing folder the source is moved into it.");
+		properties["dry_run"] = _property("boolean", "Report what would be moved and rewritten. Nothing is written.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_move";
+		tool.title = "Move or rename files and folders";
+		tool.description = "Move or rename files and folders and keep the project working. The .import and .uid files follow, so UIDs and import settings stay. "
+						   "Every reference by path is rewritten: ext_resource lines, preload and load, extends, shader includes, path strings in scripts and in scene and resource properties, autoloads, the main scene, plugin and translation lists, export presets. Relative paths are respelled. "
+						   "\"rewritten\" lists each edit by file and line. \"unverified\" lists paths put together at run time that could not be followed. \"mentions\" lists documentation files that name the old path and were left alone. "
+						   "The answer carries the errors of the project after the move. Use this instead of moving files with a shell or with git mv.";
+		tool.input_schema = _schema(properties, { "from", "to" });
+		tool.method = "mv";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["from"] = _property("string", "res:// path of the file or folder to copy.");
+		properties["to"] = _property("string", "res:// path of the copy. When it is an existing folder the copy goes into it.");
+		properties["dry_run"] = _property("boolean", "Report what would be copied. Nothing is written.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_copy";
+		tool.title = "Copy a file or folder";
+		tool.description = "Copy a file or a folder. Every copy gets a UID of its own, which a plain file copy does not do: two files with one UID make references by uid reach the wrong one. "
+						   "Imported assets keep their import settings. In a copied folder, references between the copied files lead to the copies; references to files outside stay as they are.";
+		tool.input_schema = _schema(properties, { "from", "to" });
+		tool.method = "cp";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["paths"] = _string_list("res:// paths of the files and folders to delete.");
+		properties["force"] = _property("boolean", "Delete even when something still refers to the files. The references left dangling are returned.");
+		properties["permanent"] = _property("boolean", "Delete outright. By default the files go to the system trash.");
+		properties["dry_run"] = _property("boolean", "Report what would be deleted and who refers to it. Nothing is written.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_remove";
+		tool.title = "Delete files and folders";
+		tool.description = "Delete files and folders together with their .import and .uid files. "
+						   "When anything outside still refers to them, nothing is deleted and \"referrers\" lists each reference with file and line; fix those or pass force. "
+						   "Entries for the deleted files in the autoload, plugin and translation lists of project.godot and in export presets are removed with them and listed in \"cleaned\".";
+		tool.input_schema = _schema(properties, { "paths" });
+		tool.method = "rm";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary kind = _property("string", "What is renamed.");
+		Array kinds;
+		for (const char *name : { "class", "property", "signal", "method", "autoload", "action", "group", "node" }) {
+			kinds.push_back(name);
+		}
+		kind["enum"] = kinds;
+		Dictionary properties;
+		properties["kind"] = kind;
+		properties["from"] = _property("string", "The current name. A class_name, autoload, input action or group by its name. A member as Class.member, or res://script.gd:member for a script with no class_name. A node as its path from the scene root, such as Body/Sprite.");
+		properties["to"] = _property("string", "The new name, without class or path.");
+		properties["scene"] = _property("string", "For a node: the res:// path of the scene that defines it.");
+		properties["dry_run"] = _property("boolean", "Report what would be rewritten. Nothing is written.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_rename";
+		tool.title = "Rename a symbol across the project";
+		tool.description = "Rename a class, a property, signal or method of a script class, an autoload, an input action, a group or a node, and rewrite what refers to it across scripts, scenes, resources and project.godot. "
+						   "A member is rewritten where the engine's own analysis resolves a use to that class or a class that extends it, and in scenes and resources: property values on nodes and resources with that script, [connection] signals and methods. "
+						   "A node rename covers the scene, the paths of its children, connections, NodePath properties, animation tracks, $Path and get_node in attached scripts, and scenes that instance or inherit the scene. "
+						   "\"unresolved\" lists uses that could not be decided, such as a member read from an untyped value or a name inside a string. They are left as they are: read them and fix the ones that apply. "
+						   "The answer carries the errors of the project after the rename.";
+		tool.input_schema = _schema(properties, { "kind", "from", "to" });
+		tool.method = "rename";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["fix"] = _property("boolean", "Repair the findings marked fixable. Without it nothing is written.");
+		properties["paths"] = _string_list("Only findings in these res:// files or folders. The whole project when omitted.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_doctor";
+		tool.title = "Find and repair broken references";
+		tool.description = "Check every reference and identity in the project. Findings: a path that names no file (dangling_path), an ext_resource whose path is out of date while its uid still finds the file (stale_path), a uid that belongs to a different file than the path next to it (uid_mismatch) or to none (unknown_uid, dangling_uid), two files with the same uid (duplicate_uid), .import and .uid files whose file is gone (orphan_sidecar), duplicate ids inside a scene or resource (duplicate_id), and input actions used in scripts that are not defined (unknown_action). "
+						   "Each has file, line, severity and whether it is fixable. With fix, the fixable ones are repaired: paths are brought up to date from the uid or from a move the engine saw, uids are brought in line with paths, a duplicate uid is replaced with a new one. "
+						   "Run it after files were moved, copied or merged outside the engine. \"ok\" is false while errors remain.";
+		tool.input_schema = _schema(properties);
+		tool.method = "doctor";
 		server.add_tool(tool);
 	}
 

@@ -61,6 +61,8 @@ public:
 	static bool is_current(const String &p_path);
 	// Takes the file as it is on disk now for what this process knows.
 	static void adopt(const String &p_path);
+	// The file was moved. What this process read of it is known under the new path.
+	static void moved(const String &p_from, const String &p_to);
 	// Lets the next save of p_path through whatever the guard thinks of it. This
 	// is for a person who has seen the reason and chosen to overwrite.
 	static void allow_overwrite(const String &p_path);
