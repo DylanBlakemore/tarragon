@@ -128,6 +128,8 @@ public:
 // What ResourceSaver::save returns when the resource_saving hook refuses.
 #define NEO_ERR_SAVE_REFUSED ERR_FILE_ALREADY_IN_USE
 
+// The engine is up. No script of the project has run yet.
+#define NEO_STAGE_BEGIN 2
 // The main loop exists. No autoload has been created yet.
 #define NEO_STAGE_MAIN_LOOP 0
 // Autoloads and the main scene are instantiated, and nothing has entered the tree.

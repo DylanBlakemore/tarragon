@@ -23,6 +23,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/neo_turn.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/os/os.h"
@@ -30,13 +31,13 @@
 
 static const int DEFAULT_MAX_RUNS = 3;
 static const int KEPT_DONE_RUNS = 20;
-// Memory a run needs to start. Without the first, which counts the page file,
-// processes crash. Without the second they are slow, and one run at a time is
-// what helps. NEO_MIN_FREE_MB replaces the first; 0 turns both off.
+// Memory a run needs to start, counting the page file, for itself and for each
+// other start under way. Processes crash without it. Graphics drivers also crash
+// when several start with little physical memory left, so one starts at a time then. NEO_MIN_FREE_MB replaces the first; 0
+// turns both off.
 static const int64_t MIN_FREE_MB = 1536;
-static const int64_t MIN_FREE_PHYSICAL_MB = 384;
+static const int64_t MIN_FREE_PHYSICAL_MB = 1024;
 static const uint64_t MEMORY_WAIT_MSEC = 120000;
-static const uint64_t MEMORY_READ_MSEC = 500;
 static const uint64_t RUNS_TICK_MSEC = 20;
 static const uint64_t STOP_GRACE_MSEC = 3000;
 static const uint64_t LEAVE_MSEC = 15000;
@@ -44,6 +45,8 @@ static const uint64_t RESULT_READ_MSEC = 5000;
 static const uint64_t TIMEOUT_GRACE_MSEC = 3000;
 static const uint64_t STARTUP_ALLOWANCE_MSEC = 60000;
 static const uint64_t COMMAND_TIMEOUT_MSEC = 20000;
+// How long one start may count as one, and keep others waiting.
+static const uint64_t PLACE_MSEC = 30000;
 static const uint64_t HOST_IDLE_MSEC = 15 * 60 * 1000;
 static const char *HOST_SCENE = "res://.godot/neo/host.tscn";
 
@@ -111,45 +114,22 @@ static uint64_t _memory_wait_msec() {
 }
 
 // A process that cannot get memory crashes, and so may the others on the machine.
-// r_only_slow: it would run, beside others and slowly.
-bool NeoOwner::_memory_for_run(uint64_t p_now, bool &r_only_slow) {
-	r_only_slow = false;
+// p_starting others have yet to take their share.
+bool NeoOwner::_memory_for_run(int p_starting) {
 	const int64_t needed = _min_free_mb();
 	if (needed <= 0) {
 		return true;
 	}
-	if (memory_read_msec == 0 || p_now - memory_read_msec >= MEMORY_READ_MSEC) {
-		memory_read_msec = p_now;
-		free_mb = NeoSystem::free_memory_mb();
-		free_physical_mb = NeoSystem::free_physical_mb();
-	}
-	// A process that has just started has yet to take its share.
-	int64_t starting = 0;
-	bool alone = true;
-	for (const KeyValue<String, Run> &E : runs) {
-		if (E.value.state != "running") {
-			continue;
-		}
-		starting += E.value.connected ? 0 : 1;
-		if (!E.value.connected || E.value.kind != "host" || E.value.busy_command != 0) {
-			alone = false; // A host with nothing to do needs no memory of its own.
-		}
-	}
-	if (free_mb >= 0 && free_mb < needed * (starting + 1)) {
+	free_mb = NeoSystem::free_memory_mb();
+	free_physical_mb = NeoSystem::free_physical_mb();
+	if (free_mb >= 0 && free_mb < needed * (p_starting + 1)) {
 		return false;
 	}
-	r_only_slow = true;
-	return alone || free_physical_mb < 0 || free_physical_mb >= MIN_FREE_PHYSICAL_MB;
+	return p_starting == 0 || free_physical_mb < 0 || free_physical_mb >= MIN_FREE_PHYSICAL_MB;
 }
 
 String NeoOwner::_memory_text() const {
-	if (free_mb >= 0 && free_mb < _min_free_mb()) {
-		return vformat("%d MB of memory are free and a run needs %d", free_mb, _min_free_mb());
-	}
-	if (free_physical_mb >= 0 && free_physical_mb < MIN_FREE_PHYSICAL_MB) {
-		return vformat("%d MB of physical memory are free, so runs start one at a time", free_physical_mb);
-	}
-	return vformat("%d MB of memory are free, and a run that is starting needs them", free_mb);
+	return vformat("%d MB of memory are free and a run needs %d", free_mb, _min_free_mb());
 }
 
 String NeoOwner::_client_name(const Dictionary &p_params, uint64_t p_client, bool p_mcp) {
@@ -537,6 +517,8 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 /* Ending */
 
 void NeoOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
+	NeoStartPlaces::leave(r_run.start_place);
+	r_run.start_place = -1;
 	const uint64_t now = _msec();
 	Dictionary result = _read_json(r_run.dir.path_join("result.json"));
 	const bool wrote_result = !result.is_empty();
@@ -612,7 +594,7 @@ Dictionary NeoOwner::_run_summary(const Run &p_run) const {
 		summary["errors"] = p_run.game_errors;
 		summary["seconds"] = double(_msec() - p_run.started_msec) / 1000.0;
 	} else if (p_run.state == "queued") {
-		summary["waiting_for"] = p_run.memory_wait_msec ? "memory: " + _memory_text() : String("its turn: other runs are live");
+		summary["waiting_for"] = p_run.waits_for_turn ? String("its turn: other runs are starting, in this project or another") : (p_run.memory_wait_msec ? "memory: " + _memory_text() : String("its turn: other runs are live"));
 	} else if (p_run.state == "done") {
 		summary["reason"] = p_run.result.get("reason", "");
 		summary["ok"] = p_run.result.get("ok", false);
@@ -1128,23 +1110,37 @@ void NeoOwner::_process_runs() {
 		if (run.state == "queued") {
 			const bool host = run.kind == "host";
 			if (!host && running >= limit) {
+				run.waits_for_turn = false;
 				continue;
 			}
-			bool only_slow = false;
-			if (!_memory_for_run(now, only_slow)) {
+			// As many may start at once as there is memory for, in all projects together.
+			run.waits_for_turn = true;
+			if (!NeoStartPlaces::open()) {
+				continue;
+			}
+			const int starting = NeoStartPlaces::taken();
+			const bool enough_alone = _memory_for_run(0);
+			const bool enough = enough_alone && _memory_for_run(starting);
+			run.waits_for_turn = enough_alone && (!enough || starting >= NeoStartPlaces::COUNT);
+			if (enough && !run.waits_for_turn) {
+				run.start_place = NeoStartPlaces::take();
+				run.place_until_msec = now + PLACE_MSEC;
+			}
+			NeoStartPlaces::close();
+			if (run.waits_for_turn) {
+				continue;
+			}
+			if (!enough) {
 				if (run.memory_wait_msec == 0) {
 					run.memory_wait_msec = now;
 				}
 				run.memory_waited_msec = now - run.memory_wait_msec;
-				if (run.memory_waited_msec < _memory_wait_msec()) {
-					continue;
-				}
-				if (!only_slow) {
+				if (run.memory_waited_msec >= _memory_wait_msec()) {
 					_end_run(run, "no_memory");
 					run.result["message"] = vformat("Not started: %s. It waited %d s. The largest processes are listed.", _memory_text(), run.memory_waited_msec / 1000);
 					run.result["largest_processes"] = NeoSystem::largest_processes(5);
-					continue;
 				}
+				continue;
 			}
 			run.memory_wait_msec = 0;
 			running += host ? 0 : 1;
@@ -1152,6 +1148,10 @@ void NeoOwner::_process_runs() {
 				_end_run(run, "failed_to_start");
 			}
 		} else if (run.state == "running") {
+			if (run.start_place >= 0 && (now >= run.place_until_msec || FileAccess::exists(run.dir.path_join("began")))) {
+				NeoStartPlaces::leave(run.start_place);
+				run.start_place = -1;
+			}
 			if (FileAccess::exists(run.dir.path_join("result.json"))) {
 				// The file is complete once it has its name, but a virus scanner can
 				// hold it for a moment. A result that cannot be read is no success.
@@ -1171,6 +1171,8 @@ void NeoOwner::_process_runs() {
 				// Nothing of the game has run by then, so it starts once more.
 				if (!run.restarted && !run.stop_requested && !run.timed_out && !FileAccess::exists(run.dir.path_join("began"))) {
 					DirAccess::rename_absolute(run.dir.path_join("log.txt"), run.dir.path_join("log.first.txt"));
+					NeoStartPlaces::leave(run.start_place);
+					run.start_place = -1;
 					run.restarted = true;
 					run.state = "queued";
 					run.started_msec = 0;

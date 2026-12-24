@@ -181,7 +181,11 @@ void NeoRunDriver::game_stage(int p_stage) {
 	if (!singleton) {
 		return;
 	}
-	if (p_stage == NEO_STAGE_MAIN_LOOP) {
+	if (p_stage == NEO_STAGE_BEGIN) {
+		// A process that ends without this file has done nothing yet, and its owner
+		// may start it again. Until then it keeps its place in the start queue.
+		FileAccess::open(singleton->dir.path_join("began"), FileAccess::WRITE);
+	} else if (p_stage == NEO_STAGE_MAIN_LOOP) {
 		singleton->_stage_main_loop();
 	} else if (p_stage == NEO_STAGE_STARTED) {
 		singleton->_stage_started();
@@ -225,10 +229,6 @@ bool NeoRunDriver::_load_spec(const String &p_path) {
 }
 
 void NeoRunDriver::_stage_main_loop() {
-	// Before any script of the project. A process that ends without this file has
-	// done nothing yet, and its owner may start it again.
-	FileAccess::open(dir.path_join("began"), FileAccess::WRITE);
-
 	started_msec = OS::get_singleton()->get_ticks_msec();
 	tree = Object::cast_to<SceneTree>(OS::get_singleton()->get_main_loop());
 

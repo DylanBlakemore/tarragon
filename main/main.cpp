@@ -43,6 +43,7 @@
 #include "core/input/input_map.h"
 #include "core/io/dir_access.h"
 #include "core/io/neo_hooks.h"
+#include "core/io/neo_turn.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/file_access_zip.h"
 #include "core/io/image.h"
@@ -3158,6 +3159,7 @@ Error _parse_resource_dummy(void *p_data, VariantParser::Stream *p_stream, Ref<R
 }
 
 Error Main::setup2(bool p_show_boot_logo) {
+	int neo_start_place = -1;
 	GodotProfileZone("setup2");
 	OS::get_singleton()->benchmark_begin_measure("Startup", "Main::Setup2");
 
@@ -3450,6 +3452,11 @@ Error Main::setup2(bool p_show_boot_logo) {
 
 		Error err;
 		String rendering_driver = OS::get_singleton()->get_current_rendering_driver_name();
+#ifdef TOOLS_ENABLED
+		if (editor || project_manager) {
+			neo_start_place = NeoStartPlaces::wait_and_take(); // neo: until the renderer has started, below. For a run, its owner has one.
+		}
+#endif
 		display_server = DisplayServer::create(display_driver_idx, rendering_driver, window_mode, window_vsync_mode, window_flags, window_position, window_size, init_screen, context, init_embed_parent_window_id, err);
 		if (err != OK || display_server == nullptr) {
 			String last_name = DisplayServer::get_create_function_name(display_driver_idx);
@@ -3473,6 +3480,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 		}
 
 		if (err != OK || display_server == nullptr) {
+			NeoStartPlaces::leave(neo_start_place);
 			ERR_PRINT("Unable to create DisplayServer, all display drivers failed.\nUse \"--headless\" command line argument to run the engine in headless mode if this is desired (e.g. for continuous integration).");
 
 			memdelete(display_server);
@@ -3646,6 +3654,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 		rendering_server = memnew(RenderingServerDefault(OS::get_singleton()->is_separate_thread_rendering_enabled()));
 
 		rendering_server->init();
+		NeoStartPlaces::leave(neo_start_place);
 		//rendering_server->call_set_use_vsync(OS::get_singleton()->_use_vsync);
 		rendering_server->set_render_loop_enabled(!disable_render_loop);
 
@@ -4090,6 +4099,10 @@ static MainTimerSync main_timer_sync;
 // and should move on to `OS::run`, and EXIT_FAILURE otherwise for
 // an early exit with that error code.
 int Main::start() {
+	if (NeoHooks::game_stage) {
+		NeoHooks::game_stage(NEO_STAGE_BEGIN);
+	}
+
 	GodotProfileZone("start");
 	OS::get_singleton()->benchmark_begin_measure("Startup", "Main::Start");
 

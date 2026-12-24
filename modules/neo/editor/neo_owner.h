@@ -313,6 +313,9 @@ class NeoOwner : public EditorPlugin {
 		bool stop_requested = false;
 		bool timed_out = false;
 		bool connected = false; // Its process has polled at least once.
+		bool waits_for_turn = false; // Too many others are starting, in this project or another.
+		int start_place = -1; // While it starts (core/io/neo_turn.h).
+		uint64_t place_until_msec = 0;
 		bool restarted = false; // The first process died before the game began.
 		int64_t tick = 0;
 		String game_state;
@@ -417,8 +420,7 @@ class NeoOwner : public EditorPlugin {
 	// Memory for runs (neo_owner_runs.cpp).
 	int64_t free_mb = -1;
 	int64_t free_physical_mb = -1;
-	uint64_t memory_read_msec = 0;
-	bool _memory_for_run(uint64_t p_now, bool &r_only_slow);
+	bool _memory_for_run(int p_starting);
 	String _memory_text() const;
 
 	bool _acquire_or_take_over();

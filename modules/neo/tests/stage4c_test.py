@@ -567,7 +567,73 @@ def check_restart(s):
     h.check(11, "a run that dies before its game begins is started once more", rows)
 
 
-CHECKS = [(1, check_recovery), (2, check_skipped), (3, check_import_main), (4, check_import_threaded), (5, check_resend), (6, check_bridge), (7, check_open), (8, check_memory), (9, check_reset), (10, check_stat), (11, check_restart)]
+HOLD_TURN = """
+import ctypes, sys, time
+k = ctypes.WinDLL("kernel32")
+k.CreateMutexW.restype = ctypes.c_void_p
+k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+print(k.WaitForSingleObject(k.CreateMutexW(None, False, "Local\\\\neogodot-start-0"), 60000), flush=True)
+time.sleep(600)
+"""
+
+
+def free_commit_mb():
+    import ctypes
+
+    status = (ctypes.c_ulonglong * 8)()
+    ctypes.cast(status, ctypes.POINTER(ctypes.c_ulong))[0] = 64
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    return status[4] >> 20
+
+
+def check_turns(s):
+    projects = []
+    rows = []
+    try:
+        # Enough for one start and never for two.
+        needed = str(int(free_commit_mb() * 0.6)) if IS_WINDOWS else "1536"
+        for name in ("one", "two", "three"):
+            other = Suite(s.engine, s.client, os.path.join(s.work, "turns_" + name), s.keep)
+            projects.append(other)
+            h = other.fresh("p", sync=False)
+            h.env["NEO_MIN_FREE_MB"] = needed
+            h.neo("sync")
+        homes = [p.current for p in projects]
+        running = [h.neo_async("run", "arena.tscn", "--frames", "20") for h in homes for _ in range(2)]
+        ended = [json.loads(r.communicate(timeout=300)[0].decode("utf-8", "replace") or "{}") for r in running]
+        starts = []
+        for data in ended:
+            folder = data.get("dir", "")
+            if os.path.exists(os.path.join(folder, "began")):
+                starts.append((os.path.getmtime(os.path.join(folder, "spec.json")), os.path.getmtime(os.path.join(folder, "began"))))
+        starts.sort()
+        overlaps = sum(1 for a, b in zip(starts, starts[1:]) if b[0] < a[1] - 0.05)
+        rows.append(("two runs in each of three projects at once all finish: %s" % [d.get("reason") for d in ended], len(starts) == 6 and all(d.get("ok") for d in ended)))
+        rows.append(("with memory for one start, one starts after the other, %.1f s for each: %d of %d overlap" % (sum(b - a for a, b in starts) / max(1, len(starts)), overlaps, len(starts)), overlaps == 0))
+        if IS_WINDOWS:
+            holder = subprocess.Popen([sys.executable, "-c", HOLD_TURN], stdout=subprocess.PIPE)
+            holder.stdout.readline()
+            h = homes[0]
+            run_id = (h.neo("run", "arena.tscn", "--frames", "5", "--detach")[1] or {}).get("id", "")
+            time.sleep(1.5)
+            state = h.neo("run", "status", run_id)[1] or {}
+            rows.append(("while another process is starting a run waits and says so: %s, %s" % (state.get("state"), state.get("waiting_for")), state.get("state") == "queued" and "other runs are starting" in str(state.get("waiting_for"))))
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(holder.pid)], capture_output=True)
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and state.get("state") != "done":
+                state = h.neo("run", "status", run_id)[1] or {}
+                time.sleep(0.2)
+            rows.append(("a process that is killed gives its place up: %s" % state.get("reason"), state.get("reason") == "frames"))
+    finally:
+        for other in projects:
+            other.close()
+    s.results.append((12, "turns", all(ok for _, ok in rows)))
+    print("[%s] 12. runs of all projects queue together for the memory to start" % ("PASS" if s.results[-1][2] else "FAIL"))
+    for text, ok in rows:
+        print("      %s %s" % ("ok  " if ok else "FAIL", text))
+
+
+CHECKS = [(1, check_recovery), (2, check_skipped), (3, check_import_main), (4, check_import_threaded), (5, check_resend), (6, check_bridge), (7, check_open), (8, check_memory), (9, check_reset), (10, check_stat), (11, check_restart), (12, check_turns)]
 
 
 def main():
