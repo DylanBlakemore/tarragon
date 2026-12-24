@@ -42,6 +42,7 @@
 #include "core/input/input.h"
 #include "core/input/input_map.h"
 #include "core/io/dir_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/file_access_zip.h"
 #include "core/io/image.h"
@@ -648,6 +649,7 @@ void Main::print_help(const char *p_binary) {
 #ifdef TOOLS_ENABLED
 	print_help_option("--import", "Starts the editor, waits for any resources to be imported, and then quits.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--neo-serve", "Starts a headless editor that stays alive as the project's owner process. The \"neo\" client talks to it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--neo-window", "Starts the editor with no message boxes: what they would say is printed. \"neo open\" uses it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--export-release <preset> <path>", "Export the project in release mode using the given preset and output path. The preset name should match one defined in \"export_presets.cfg\".\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("", "<path> should be absolute or relative to the project directory, and include the filename for the binary (e.g. \"builds/game.exe\").\n");
 	print_help_option("", "The target directory must exist.\n");
@@ -1569,6 +1571,11 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			editor = true;
 			audio_driver = NULL_AUDIO_DRIVER;
 			display_driver = NULL_DISPLAY_DRIVER;
+			NeoHooks::unattended = true;
+		} else if (arg == "--neo-window") { // neo: an editor window opened by "neo open", with nobody there to answer a message box.
+
+			editor = true;
+			NeoHooks::unattended = true;
 		} else if (arg == "-p" || arg == "--project-manager") { // starts project manager
 			project_manager = true;
 		} else if (arg == "--recovery-mode") { // Enables recovery mode.
@@ -2049,6 +2056,23 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				goto error;
 			}
 
+		} else if (arg == "--neo-hidden") { // neo: the main window is created and never shown.
+			NeoHooks::hidden_window = true;
+		} else if (arg == "--neo-run" || arg == "--neo-user-dir" || arg == "--neo-shader-cache") { // neo: a run started by the project's owner (modules/neo/runtime).
+			if (N) {
+				if (arg == "--neo-shader-cache") {
+					// Runs get a user:// of their own and share one shader cache.
+					Engine::get_singleton()->set_shader_cache_path(N->get());
+					NeoHooks::cache_dir = N->get();
+				} else {
+					(arg == "--neo-run" ? NeoHooks::run_spec : NeoHooks::user_dir) = N->get();
+					NeoHooks::unattended = NeoHooks::unattended || arg == "--neo-run";
+				}
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing argument for %s.\n", arg.utf8().get_data());
+				goto error;
+			}
 		} else if (arg == "--" || arg == "++") {
 			adding_user_args = true;
 		} else {
@@ -2849,8 +2873,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		audio_driver_idx = 0;
 	}
 
-	if (Engine::get_singleton()->get_write_movie_path() != String()) {
+	if (Engine::get_singleton()->get_write_movie_path() != String() || NeoHooks::hidden_window) {
 		// Always use dummy driver for audio driver (which is last), also in no threaded mode.
+		// neo: a hidden run mixes its audio once per frame, as a movie does.
 		audio_driver_idx = AudioDriverManager::get_driver_count() - 1;
 		AudioDriverDummy::get_dummy_singleton()->set_use_threads(false);
 	}
@@ -3398,6 +3423,11 @@ Error Main::setup2(bool p_show_boot_logo) {
 				window_flags |= DisplayServerEnums::WINDOW_FLAG_TRANSPARENT_BIT;
 			}
 		}
+		if (NeoHooks::hidden_window) {
+			// neo: a client area of exactly the size asked for, whatever the project's window settings.
+			window_mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
+			window_flags = DisplayServerEnums::WINDOW_FLAG_BORDERLESS_BIT;
+		}
 
 #ifdef TOOLS_ENABLED
 		if ((project_manager || editor) && init_expand_to_title) {
@@ -3504,7 +3534,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 			}
 		}
 #endif
-		if (display_server->has_feature(DisplayServerEnums::FEATURE_SUBWINDOWS)) {
+		if (display_server->has_feature(DisplayServerEnums::FEATURE_SUBWINDOWS) && !NeoHooks::hidden_window) {
 			display_server->show_window(DisplayServerEnums::MAIN_WINDOW_ID);
 		}
 
@@ -3675,7 +3705,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 
 		MAIN_PRINT("Main: Setup Logo");
 
-		if (!init_embed_parent_window_id) {
+		if (!init_embed_parent_window_id && !NeoHooks::hidden_window) {
 			if (init_windowed) {
 				//do none..
 			} else if (init_maximized) {
@@ -4481,6 +4511,9 @@ int Main::start() {
 	}
 
 	OS::get_singleton()->set_main_loop(main_loop);
+	if (NeoHooks::game_stage) {
+		NeoHooks::game_stage(NEO_STAGE_MAIN_LOOP);
+	}
 
 	SceneTree *sml = Object::cast_to<SceneTree>(main_loop);
 	if (sml) {
@@ -4934,6 +4967,10 @@ int Main::start() {
 		}
 	}
 #endif
+
+	if (NeoHooks::game_stage) {
+		NeoHooks::game_stage(NEO_STAGE_STARTED);
+	}
 
 	OS::get_singleton()->benchmark_end_measure("Startup", "Main::Start");
 	OS::get_singleton()->benchmark_dump();

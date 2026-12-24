@@ -8,8 +8,14 @@ Import("env_modules")
 
 env_neo = env_modules.Clone()
 
+# Films are saved as animated WebP with the encoder of the webp module.
+if env["builtin_libwebp"]:
+    env_neo.Prepend(CPPPATH=["#thirdparty/libwebp/src"])
+
 module_obj = []
 env_neo.add_source_files(module_obj, "*.cpp")
+# What runs inside a game process: the gym resource, the run driver, the test runner.
+env_neo.add_source_files(module_obj, "runtime/*.cpp")
 if env.editor_build:
     env_neo.add_source_files(module_obj, "editor/*.cpp")
 env.modules_sources += module_obj

@@ -15,6 +15,7 @@ Exit code 0 when every check passed.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -29,6 +30,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import acceptance  # noqa: E402  (binary discovery and the PNG helper)
 
 MODERN = "2026-07-28"
+
+if sys.platform == "win32":
+    # Processes started from here inherit this. A crash then ends the process with
+    # its exit code, which the checks look at, and no dialog waits for a click.
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX = 0x0001, 0x0002
+    ctypes.windll.kernel32.SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)
+
 META = {
     "io.modelcontextprotocol/protocolVersion": MODERN,
     "io.modelcontextprotocol/clientInfo": {"name": "neo-mcp-test", "version": "1"},
@@ -112,6 +120,20 @@ class Client:
         except Exception:
             self.process.kill()
             return None
+
+
+def disconnect_many(neo, engine, project, rounds=10, at_once=6):
+    """Exit codes of clients that connect and leave, half with a request in flight."""
+    codes = []
+    for _ in range(rounds):
+        clients = [Client(neo, engine, project, modern=True) for _ in range(at_once)]
+        for client in clients:
+            client.request("tools/list")
+        for index, client in enumerate(clients):
+            if index % 2:
+                client.start("tools/call", {"name": "neo_check", "arguments": {}})
+        codes += [client.close() for client in clients]
+    return codes
 
 
 def structured(response):
@@ -303,6 +325,10 @@ def run(neo, engine, project):
             ("and reaches the same new process", structured(again_b_status).get("pid") == structured(again_a).get("pid")),
         ],
     )
+
+    codes = disconnect_many(neo, engine, project)
+    bad = [code for code in codes if code != 0]
+    check("a client can leave at any moment", [("%d of %d bridges exit 0, others: %s" % (len(codes) - len(bad), len(codes), [hex(code) if code is not None else "hung" for code in bad]), not bad)])
 
     code_a = a.close()
     code_b = b.close()

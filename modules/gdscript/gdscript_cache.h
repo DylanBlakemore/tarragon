@@ -64,6 +64,7 @@ private:
 
 	friend class GDScriptCache;
 	friend class GDScript;
+	friend class NeoScriptCheck;
 
 public:
 	Status get_status() const;
@@ -95,6 +96,7 @@ class GDScriptCache {
 	friend class GDScript;
 	friend class GDScriptParserRef;
 	friend class GDScriptInstance;
+	friend class NeoScriptCheck;
 	friend class GDScriptTests::TestGDScriptCacheAccessor;
 
 	static GDScriptCache *singleton;

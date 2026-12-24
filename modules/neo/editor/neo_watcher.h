@@ -9,6 +9,7 @@
 #include "core/os/mutex.h"
 #include "core/os/thread.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/vector.h"
 
 // Recursive file watcher on one directory tree. Events are delivered in the order
@@ -20,6 +21,8 @@ class NeoWatcher {
 	Thread thread;
 	Mutex mutex;
 	Vector<String> queued;
+	bool recording = false;
+	HashSet<String> recorded;
 	bool overflowed = false;
 	bool failed = false;
 	bool running = false;
@@ -41,6 +44,12 @@ public:
 	// Moves the queued paths into r_paths. r_overflowed is set when the OS dropped
 	// events since the last call, in which case the caller must rescan everything.
 	void drain(Vector<String> &r_paths, bool &r_overflowed);
+
+	// While recording, every path that arrives is also kept here, from any thread's
+	// point of view. It starts with the paths that nobody has drained yet.
+	void record(bool p_on);
+	bool has_recorded(const String &p_path);
+	Vector<String> get_recorded();
 
 	~NeoWatcher();
 };

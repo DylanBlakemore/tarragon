@@ -6536,6 +6536,12 @@ void EditorNode::save_editor_layout_delayed() {
 }
 
 void EditorNode::_load_editor_layout() {
+	if (cmdline_mode) {
+		// neo: with no window there is nothing to lay out. Loading the layout would
+		// open every scene and script the user had open, and load_editor_layout_done
+		// would let this process write its own layout over the user's.
+		return;
+	}
 	EditorProgress ep("loading_editor_layout", TTR("Loading editor"), 5);
 	ep.step(TTR("Loading editor layout..."), 0, true);
 	Ref<ConfigFile> config;

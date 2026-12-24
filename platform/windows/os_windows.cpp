@@ -39,6 +39,7 @@
 #include "core/config/engine.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
+#include "core/io/neo_hooks.h"
 #include "core/os/main_loop.h"
 #include "core/profiling/profiling.h"
 #include "core/version_generated.gen.h"
@@ -247,6 +248,10 @@ BOOL WINAPI HandlerRoutine(_In_ DWORD dwCtrlType) {
 }
 
 void OS_Windows::alert(const String &p_alert, const String &p_title) {
+	if (NeoHooks::unattended) {
+		::print_error(p_title + ": " + p_alert); // neo: nobody is there to close a message box.
+		return;
+	}
 	MessageBoxW(nullptr, (LPCWSTR)(p_alert.utf16().get_data()), (LPCWSTR)(p_title.utf16().get_data()), MB_OK | MB_ICONEXCLAMATION | MB_TASKMODAL);
 }
 
@@ -2541,6 +2546,9 @@ String OS_Windows::get_system_dir(SystemDir p_dir, bool p_shared_storage) const 
 }
 
 String OS_Windows::get_user_data_dir(const String &p_user_dir) const {
+	if (!NeoHooks::user_dir.is_empty()) {
+		return NeoHooks::user_dir; // neo: a run with a user:// of its own.
+	}
 	return get_data_path().path_join(p_user_dir).replace_char('\\', '/');
 }
 

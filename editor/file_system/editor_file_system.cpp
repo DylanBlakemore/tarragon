@@ -30,10 +30,12 @@
 
 #include "editor_file_system.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/extension/gdextension_manager.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_importer.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
@@ -865,6 +867,7 @@ bool EditorFileSystem::_update_scan_actions() {
 
 	Vector<String> reimports;
 	Vector<String> reloads;
+	Vector<String> updates; // neo: changed scripts that are not loaded.
 
 	EditorProgress *ep = nullptr;
 	if (scan_actions.size() > 1) {
@@ -987,6 +990,10 @@ bool EditorFileSystem::_update_scan_actions() {
 				int idx = ia.dir->find_file_index(ia.file);
 				ERR_CONTINUE(idx == -1);
 				String full_path = ia.dir->get_file_path(idx);
+				if (!FileAccess::exists(full_path)) {
+					// neo: it vanished after its folder was listed. The next scan removes it.
+					break;
+				}
 
 				bool need_reimport = _test_for_reimport(full_path, ia.dir->files[idx]->import_md5);
 				if (need_reimport) {
@@ -1019,6 +1026,9 @@ bool EditorFileSystem::_update_scan_actions() {
 				// Only reloads the resources that are already loaded.
 				if (ResourceCache::has(ia.dir->get_file_path(idx))) {
 					reloads.push_back(ia.dir->get_file_path(idx));
+				} else if (ClassDB::is_parent_class(ia.dir->files[idx]->type, SNAME("Script"))) {
+					// neo: a script that is not loaded can gain, lose or rename its global class too.
+					updates.push_back(ia.dir->get_file_path(idx));
 				}
 			} break;
 		}
@@ -1054,9 +1064,11 @@ bool EditorFileSystem::_update_scan_actions() {
 		ResourceUID::get_singleton()->update_cache();
 	}
 
-	if (!reloads.is_empty()) {
+	// In one call, so that classes that changed together are registered together.
+	updates.append_array(reloads);
+	if (!updates.is_empty()) {
 		// Update global class names, dependencies, etc...
-		update_files(reloads);
+		update_files(updates);
 	}
 
 	if (first_scan) {
@@ -1253,6 +1265,9 @@ void EditorFileSystem::_process_file_system(const ScannedDirectory *p_scan_dir, 
 
 		FileCache *fc = file_cache.getptr(path);
 		uint64_t mt = FileAccess::get_modified_time(path);
+		if (!fc && NeoHooks::scan_identity) {
+			NeoHooks::scan_identity(path, false);
+		}
 
 		if (_can_import_file(scan_file)) {
 			//is imported
@@ -1519,6 +1534,9 @@ void EditorFileSystem::_scan_fs_changes(EditorFileSystemDirectory *p_dir, ScanPr
 					fi->file = f;
 
 					String path = cd.path_join(fi->file);
+					if (NeoHooks::scan_identity) {
+						NeoHooks::scan_identity(path, false);
+					}
 					fi->modified_time = FileAccess::get_modified_time(path);
 					fi->import_modified_time = 0;
 					fi->import_md5 = "";
@@ -1629,6 +1647,9 @@ void EditorFileSystem::_scan_fs_changes(EditorFileSystemDirectory *p_dir, ScanPr
 }
 
 void EditorFileSystem::_delete_internal_files(const String &p_file) {
+	if (NeoHooks::scan_identity) {
+		NeoHooks::scan_identity(p_file, true);
+	}
 	if (FileAccess::exists(p_file + ".import")) {
 		List<String> paths;
 		ResourceFormatImporter::get_singleton()->get_internal_resource_path_list(p_file, &paths);
@@ -2096,6 +2117,10 @@ EditorFileSystem::ScriptClassInfo EditorFileSystem::_get_global_script_class(con
 	ScriptClassInfo info;
 	for (int i = 0; i < ScriptServer::get_language_count(); i++) {
 		if (ScriptServer::get_language(i)->handles_global_class_type(p_type)) {
+			NeoFileWork work(p_path, "scan"); // neo: this parses the script.
+			if (!work.is_allowed()) {
+				break;
+			}
 			info.name = ScriptServer::get_language(i)->get_global_class_name(p_path, &info.extends, &info.icon_path, &info.is_abstract, &info.is_tool);
 			break;
 		}
@@ -2855,6 +2880,15 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant *p_generator_parameters, bool p_update_file_system) {
 	print_verbose(vformat("EditorFileSystem: Importing file: %s", p_file));
 	uint64_t start_time = OS::get_singleton()->get_ticks_msec();
+	if (!FileAccess::exists(p_file)) {
+		// neo: importing a file that has vanished would overwrite the record of the
+		// content it had, which is what a move is recognized by.
+		return ERR_FILE_NOT_FOUND;
+	}
+	NeoFileWork work(p_file, "import");
+	if (!work.is_allowed()) {
+		return ERR_SKIP; // neo: importing this file crashed the engine.
+	}
 
 	EditorFileSystemDirectory *fs = nullptr;
 	int cpos = -1;
@@ -2936,6 +2970,11 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	//find the importer
 	if (!importer_name.is_empty()) {
 		importer = ResourceFormatImporter::get_singleton()->get_importer_by_name(importer_name);
+		if (importer.is_null() && Engine::get_singleton()->is_recovery_mode_hint()) {
+			// neo: the importer belongs to an editor plugin, and those are off. Going on
+			// would write another importer into the project's .import file.
+			return ERR_UNAVAILABLE;
+		}
 	}
 
 	if (importer.is_null()) {
@@ -3445,6 +3484,10 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 		_find_group_files(filesystem, group_files, groups_to_reimport);
 		for (const KeyValue<String, Vector<String>> &E : group_files) {
 			ep->step(E.key.get_file(), from++, false);
+			NeoFileWork work(E.key, "import");
+			if (!work.is_allowed()) {
+				continue;
+			}
 			Error err = _reimport_group(E.key, E.value);
 			reloads.push_back(E.key);
 			reloads.append_array(E.value);

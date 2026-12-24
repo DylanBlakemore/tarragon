@@ -44,6 +44,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/xml_parser.h"
 #include "core/object/callable_mp.h"
 #include "core/os/main_loop.h"
@@ -86,6 +87,22 @@
 #include <shobjidl.h>
 #include <wbemcli.h>
 #include <windns.h> // For QWORD.
+
+// neo: in a hidden run (--neo-hidden) no window of this process is shown, takes
+// focus, holds the mouse or changes the cursor. Each of these names is a plain
+// Win32 function, and the wrapper applies to every call in this file.
+#define ShowWindow(m_hwnd, m_cmd) (NeoHooks::hidden_window ? FALSE : ShowWindow(m_hwnd, m_cmd))
+#define SetForegroundWindow(m_hwnd) (NeoHooks::hidden_window ? FALSE : SetForegroundWindow(m_hwnd))
+#define SetFocus(m_hwnd) (NeoHooks::hidden_window ? (HWND) nullptr : SetFocus(m_hwnd))
+#define SetActiveWindow(m_hwnd) (NeoHooks::hidden_window ? (HWND) nullptr : SetActiveWindow(m_hwnd))
+#define SetCapture(m_hwnd) (NeoHooks::hidden_window ? (HWND) nullptr : SetCapture(m_hwnd))
+#define ClipCursor(m_rect) (NeoHooks::hidden_window ? FALSE : ClipCursor(m_rect))
+#define SetCursorPos(m_x, m_y) (NeoHooks::hidden_window ? FALSE : SetCursorPos(m_x, m_y))
+#define ShowCursor(m_show) (NeoHooks::hidden_window ? 0 : ShowCursor(m_show))
+#define SetCursor(m_cursor) (NeoHooks::hidden_window ? (HCURSOR) nullptr : SetCursor(m_cursor))
+#define FlashWindowEx(m_info) (NeoHooks::hidden_window ? FALSE : FlashWindowEx(m_info))
+// Without SWP_NOACTIVATE this call makes a window the active one even when it is not visible.
+#define SetWindowPos(m_hwnd, m_after, m_x, m_y, m_cx, m_cy, m_flags) SetWindowPos(m_hwnd, m_after, m_x, m_y, m_cx, m_cy, (m_flags) | (NeoHooks::hidden_window ? SWP_NOACTIVATE : 0))
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -1098,6 +1115,10 @@ void DisplayServerWindows::warp_mouse(const Point2i &p_position) {
 }
 
 Point2i DisplayServerWindows::mouse_get_position() const {
+	if (NeoHooks::hidden_window) {
+		// neo: the mouse of a hidden run is where its input timeline last put it.
+		return window_get_position(DisplayServerEnums::MAIN_WINDOW_ID) + Point2i(Input::get_singleton()->get_mouse_position());
+	}
 	POINT p;
 	GetCursorPos(&p);
 	return Point2i(p.x, p.y) - _get_screens_origin();
@@ -2659,7 +2680,7 @@ void DisplayServerWindows::_get_window_style(bool p_main_window, bool p_initiali
 		if (!p_embed_child) {
 			r_style_ex |= WS_EX_APPWINDOW;
 		}
-		if (p_initialized) {
+		if (p_initialized && !NeoHooks::hidden_window) {
 			r_style |= WS_VISIBLE;
 		}
 	}
@@ -2716,12 +2737,15 @@ void DisplayServerWindows::_get_window_style(bool p_main_window, bool p_initiali
 		r_style_ex |= WS_EX_TOPMOST | WS_EX_NOACTIVATE;
 	}
 
-	if (!p_borderless && !p_no_activate_focus && p_initialized) {
+	if (!p_borderless && !p_no_activate_focus && p_initialized && !NeoHooks::hidden_window) {
 		r_style |= WS_VISIBLE;
 	}
 
 	r_style |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
 	r_style_ex |= WS_EX_ACCEPTFILES;
+	if (NeoHooks::hidden_window) {
+		r_style_ex |= WS_EX_NOACTIVATE; // neo: a hidden window is never the active one.
+	}
 
 	if (p_no_redirection_bitmap) {
 		r_style_ex |= WS_EX_NOREDIRECTIONBITMAP;
@@ -2783,6 +2807,9 @@ void DisplayServerWindows::window_set_mode(DisplayServerEnums::WindowMode p_mode
 	ERR_FAIL_COND(!windows.has(p_window));
 	WindowData &wd = windows[p_window];
 
+	if (NeoHooks::hidden_window) {
+		return; // neo: a hidden window keeps the size it was given.
+	}
 	if (p_mode != DisplayServerEnums::WINDOW_MODE_WINDOWED && wd.parent_hwnd) {
 		print_line("Embedded window only supports Windowed mode.");
 		return;
@@ -3213,6 +3240,9 @@ bool DisplayServerWindows::window_is_focused(DisplayServerEnums::WindowID p_wind
 	ERR_FAIL_COND_V(!windows.has(p_window), false);
 	const WindowData &wd = windows[p_window];
 
+	if (NeoHooks::hidden_window && p_window == DisplayServerEnums::MAIN_WINDOW_ID) {
+		return true; // neo: a hidden run plays as the focused game, so a game that pauses without focus goes on.
+	}
 	return wd.window_focused;
 }
 
@@ -7479,7 +7509,7 @@ Error DisplayServerWindows::_create_window(DisplayServerEnums::WindowID p_window
 				// processed in the window proc
 				reinterpret_cast<void *>(&wd));
 		if (!wd.hWnd) {
-			MessageBoxW(nullptr, L"Window Creation Error.", L"ERROR", MB_OK | MB_ICONEXCLAMATION);
+			OS::get_singleton()->alert("Window Creation Error.", "ERROR"); // neo: through alert(), which an unattended process prints.
 			windows.erase(id);
 			ERR_FAIL_V_MSG(ERR_CANT_CREATE, "Failed to create Windows OS window.");
 		}
@@ -8568,7 +8598,7 @@ DisplayServerWindows::DisplayServerWindows(const String &p_rendering_driver, Dis
 	}
 #endif
 
-	if (!Engine::get_singleton()->is_editor_hint() && !OS::get_singleton()->is_in_low_processor_usage_mode()) {
+	if (!Engine::get_singleton()->is_editor_hint() && !OS::get_singleton()->is_in_low_processor_usage_mode() && !NeoHooks::hidden_window) {
 		// Increase priority for projects that are not in low-processor mode (typically games)
 		// to reduce the risk of frame stuttering.
 		// This is not done for the editor to prevent importers or resource bakers

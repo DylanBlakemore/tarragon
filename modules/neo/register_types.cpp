@@ -6,6 +6,14 @@
 
 #include "register_types.h"
 
+#include "runtime/neo_gym.h"
+#include "runtime/neo_play.h"
+#include "runtime/neo_run_driver.h"
+
+#include "core/config/project_settings.h"
+#include "core/io/neo_hooks.h"
+#include "core/object/class_db.h"
+
 #ifdef TOOLS_ENABLED
 #include "editor/neo_owner.h"
 
@@ -13,6 +21,23 @@
 #endif
 
 void initialize_neo_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		GDREGISTER_CLASS(NeoGym);
+		GDREGISTER_CLASS(NeoPlay);
+		GDREGISTER_CLASS(NeoPlayDriver);
+		GDREGISTER_ABSTRACT_CLASS(NeoPlayCamera);
+		GDREGISTER_ABSTRACT_CLASS(NeoFilm);
+		GDREGISTER_INTERNAL_CLASS(NeoPlayWait);
+		GDREGISTER_INTERNAL_CLASS(NeoFilmCamera);
+		GDREGISTER_INTERNAL_CLASS(NeoRunDriver);
+		// The script with the game's verbs. Unset in a project that has none, and then
+		// nothing is written to project.godot.
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "neo/play/driver", PROPERTY_HINT_FILE, "*.gd"), "");
+		// A game process that the owner started as a run.
+		if (!NeoHooks::run_spec.is_empty()) {
+			NeoRunDriver::create();
+		}
+	}
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		EditorPlugins::add_by_type<NeoOwner>();
@@ -21,4 +46,7 @@ void initialize_neo_module(ModuleInitializationLevel p_level) {
 }
 
 void uninitialize_neo_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		NeoRunDriver::destroy();
+	}
 }

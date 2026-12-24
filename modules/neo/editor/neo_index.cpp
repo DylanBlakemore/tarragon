@@ -6,6 +6,8 @@
 
 #include "neo_index.h"
 
+#include "neo_crash.h"
+
 #include "core/crypto/crypto_core.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
@@ -66,6 +68,7 @@ Error NeoIndex::write_text(const String &p_path, const String &p_text, bool p_bo
 		file->store_8(0xBB);
 		file->store_8(0xBF);
 	}
+	NeoCrash::wrote("wrote " + p_path);
 	file->store_string(p_text);
 	return file->get_error() == OK || file->get_error() == ERR_FILE_EOF ? OK : file->get_error();
 }
@@ -399,7 +402,7 @@ void NeoIndex::_scan(const String &p_path, const String &p_text, File &r_file) {
 
 /* Keeping up with the project */
 
-bool NeoIndex::_update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified) {
+bool NeoIndex::_update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified, bool p_imported) {
 	File *known = files.getptr(p_path);
 	if (known && !stale.has(p_path) && known->modified == p_modified) {
 		known->seen = true;
@@ -424,8 +427,10 @@ bool NeoIndex::_update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_m
 		if (read_text(p_path, text, &file.md5)) {
 			_scan(p_path, text, file);
 		}
-	} else {
-		// A binary resource starts with one of two four-letter marks.
+	} else if (!p_imported) {
+		// A binary resource starts with one of two four-letter marks. The source of
+		// an import never is one, and opening every image and sound of a large
+		// project takes minutes when a virus scanner looks at each of them.
 		bool resource = text_resource;
 		if (!resource) {
 			Ref<FileAccess> probe = FileAccess::open(p_path, FileAccess::READ);
@@ -451,18 +456,20 @@ void NeoIndex::_visit(EditorFileSystemDirectory *p_dir, Vector<String> *r_added)
 	for (int i = 0; i < p_dir->get_file_count(); i++) {
 		const String path = p_dir->get_file_path(i);
 		const bool known = files.has(path);
-		const bool read = _update(path, p_dir->get_file_uid(i), p_dir->get_file_modified_time(i));
+		const bool as_text = reads_as_text(path);
+		const String sidecar = path + ".import";
+		const bool side_known = !as_text && files.has(sidecar) && !stale.has(sidecar);
+		const bool has_side = !as_text && (side_known || FileAccess::exists(sidecar));
+		const bool read = _update(path, p_dir->get_file_uid(i), p_dir->get_file_modified_time(i), has_side);
 		if (!known && r_added) {
 			r_added->push_back(path);
 		}
-		if (reads_as_text(path)) {
+		if (as_text) {
 			continue;
 		}
 		// The import options of an asset can name other files.
-		const String sidecar = path + ".import";
-		File *side = files.getptr(sidecar);
-		if (side && !read && !stale.has(sidecar)) {
-			side->seen = true;
+		if (side_known && !read) {
+			files[sidecar].seen = true;
 		} else if (FileAccess::exists(sidecar)) {
 			_update(sidecar, ResourceUID::INVALID_ID, FileAccess::get_modified_time(sidecar));
 		}

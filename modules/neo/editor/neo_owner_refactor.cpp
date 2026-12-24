@@ -256,6 +256,7 @@ void NeoOwner::_forget_paths(const Vector<String> &p_paths) {
 	for (const String &path : p_paths) {
 		script_errors.erase(path);
 		script_warnings.erase(path);
+		lost_paths.insert(path); // The next scan checks the scripts that used it.
 		resource_states.erase(path);
 		conflicts.erase(path);
 		import_md5.erase(path);
@@ -359,20 +360,8 @@ void NeoOwner::_adopt_sidecars() {
 		return;
 	}
 
-	Ref<DirAccess> access = DirAccess::create(DirAccess::ACCESS_RESOURCES);
 	for (const String &old_path : gone) {
-		String old_md5 = index.get_file(old_path)->md5;
-		if (old_md5.is_empty()) {
-			// An imported asset. The importer wrote down the hash of what it imported.
-			const String record = ResourceFormatImporter::get_singleton()->get_import_base_path(old_path) + ".md5";
-			if (FileAccess::exists(record)) {
-				const String text = FileAccess::get_file_as_string(record);
-				const int at = text.find("source_md5=\"");
-				if (at >= 0) {
-					old_md5 = text.substr(at + 12, 32);
-				}
-			}
-		}
+		const String old_md5 = _md5_when_known(old_path);
 		if (old_md5.is_empty()) {
 			continue;
 		}
@@ -390,13 +379,125 @@ void NeoOwner::_adopt_sidecars() {
 		if (matches != 1) {
 			continue;
 		}
-		for (const String &suffix : { String(".uid"), String(".import") }) {
-			if (FileAccess::exists(old_path + suffix)) {
-				access->rename(old_path + suffix, match + suffix);
-			}
-		}
+		_move_sidecars(old_path, match);
 		fresh.erase(match);
 	}
+}
+
+// The MD5 of a file as it was when the index or the importer last read it.
+String NeoOwner::_md5_when_known(const String &p_path) const {
+	const NeoIndex::File *file = index.get_file(p_path);
+	if (!file) {
+		return String();
+	}
+	if (!file->md5.is_empty()) {
+		return file->md5;
+	}
+	// An imported asset. The importer wrote down the hash of what it imported.
+	const String record = ResourceFormatImporter::get_singleton()->get_import_base_path(p_path) + ".md5";
+	if (FileAccess::exists(record)) {
+		const String text = FileAccess::get_file_as_string(record);
+		const int at = text.find("source_md5=\"");
+		if (at >= 0) {
+			return text.substr(at + 12, 32);
+		}
+	}
+	return String();
+}
+
+bool NeoOwner::_has_sidecar(const String &p_path) {
+	return FileAccess::exists(p_path + ".uid") || FileAccess::exists(p_path + ".import");
+}
+
+void NeoOwner::_move_sidecars(const String &p_from, const String &p_to) {
+	Ref<DirAccess> access = DirAccess::create(DirAccess::ACCESS_RESOURCES);
+	for (const String &suffix : { String(".uid"), String(".import") }) {
+		if (FileAccess::exists(p_from + suffix)) {
+			access->rename(p_from + suffix, p_to + suffix);
+		}
+	}
+}
+
+void NeoOwner::_hook_scan_identity(const String &p_path, bool p_removed) {
+	NeoOwner *owner = serving_owner;
+	if (owner && owner->serving && owner->scan_in_flight && owner->index.is_built() && owner->watcher.is_running()) {
+		owner->_adopt_during_scan(p_path, p_removed);
+	}
+}
+
+// _adopt_sidecars() sees what had moved when the scan started. A file that moves
+// while the scan walks the folders is met here. The main thread changes neither
+// the index nor inflight_paths while a scan is under way.
+//
+// A move between folders is two events, first "removed" and then "added", and
+// both can arrive after the change is visible on disk. A new file therefore waits
+// for its own event, by which time the other one is in. A file that is gone waits
+// until its new place is found. All waits of one scan share one allowance, which
+// a file that was simply deleted during the scan uses up.
+void NeoOwner::_adopt_during_scan(const String &p_path, bool p_removed) {
+	if (FileAccess::exists(p_path) == p_removed || _has_sidecar(p_path) != p_removed) {
+		return;
+	}
+	if (!p_removed && inflight_paths.has(p_path)) {
+		return; // Looked at before the scan started.
+	}
+	const String plain = p_path.trim_prefix("res://");
+	const bool may_wait = !p_removed || !scan_missing.has(p_path);
+	while (true) {
+		const bool complete = !p_removed && watcher.has_recorded(plain);
+		if (_match_during_scan(p_path, p_removed) || complete || !may_wait || scan_wait_left <= 0) {
+			return;
+		}
+		OS::get_singleton()->delay_usec(5000);
+		scan_wait_left -= 5;
+	}
+}
+
+bool NeoOwner::_match_during_scan(const String &p_path, bool p_removed) {
+	HashSet<String> moved;
+	for (const String &path : watcher.get_recorded()) {
+		moved.insert("res://" + path);
+	}
+	for (const String &path : inflight_paths) {
+		moved.insert(path);
+	}
+
+	const String extension = p_path.get_extension();
+	HashMap<String, String> &known = p_removed ? scan_fresh : scan_gone;
+	for (const String &path : moved) {
+		if (path.get_extension() != extension || known.has(path)) {
+			continue;
+		}
+		if (p_removed) {
+			if (!index.get_file(path) && FileAccess::exists(path) && !_has_sidecar(path)) {
+				known[path] = FileAccess::get_md5(path);
+			}
+		} else if (index.get_file(path) && !FileAccess::exists(path) && _has_sidecar(path)) {
+			known[path] = _md5_when_known(path);
+		}
+	}
+	if (known.is_empty()) {
+		return false;
+	}
+
+	const String md5 = p_removed ? _md5_when_known(p_path) : FileAccess::get_md5(p_path);
+	String match;
+	int matches = 0;
+	for (const KeyValue<String, String> &E : known) {
+		if (!md5.is_empty() && E.value == md5 && E.key.get_extension() == extension && _has_sidecar(E.key) != p_removed) {
+			match = E.key;
+			matches++;
+		}
+	}
+	if (matches != 1) {
+		return false;
+	}
+	const String from = p_removed ? p_path : match;
+	const String to = p_removed ? match : p_path;
+	_move_sidecars(from, to);
+	// The scan may meet only one of the two places. The report needs both.
+	scan_moves[from] = to;
+	return true;
 }
 
 // Runs at the end of a scan, after the stage 2 work.
@@ -443,6 +544,11 @@ void NeoOwner::_after_scan_stage3() {
 					to = (*same)[0];
 				}
 			}
+			const String *seen = scan_moves.getptr(item.path);
+			if (to.is_empty() && seen && FileAccess::exists(*seen)) {
+				to = *seen;
+			}
+			scan_moves.erase(item.path);
 			if (!to.is_empty()) {
 				for (KeyValue<String, String> &E : observed_moves) {
 					if (E.value == item.path) {
@@ -553,6 +659,14 @@ Dictionary NeoOwner::_run_operation(PendingSync &r_sync) {
 		result = _op_doctor(r_sync.op_params, wrote);
 	} else if (r_sync.op == "rename") {
 		result = _op_rename(r_sync.op_params, wrote);
+	} else if (r_sync.op == "run") {
+		result = _op_run(r_sync);
+	} else if (r_sync.op == "test") {
+		result = _op_test(r_sync);
+	} else if (r_sync.op == "gym.list") {
+		result = _op_gym_list();
+	} else if (r_sync.op == "play.verbs") {
+		result = _op_play_verbs();
 	} else {
 		result = _refusal(vformat("Unknown command \"%s\".", r_sync.op));
 	}
@@ -810,6 +924,7 @@ Dictionary NeoOwner::_op_move(const Dictionary &p_params, bool &r_wrote) {
 	for (const Item &item : items) {
 		Error err = access->make_dir_recursive(item.to.get_base_dir());
 		if (err == OK) {
+			NeoCrash::wrote(vformat("moved %s to %s", item.from, item.to));
 			err = access->rename(item.from, item.to);
 		}
 		if (err == OK && !item.folder) {
@@ -832,6 +947,7 @@ Dictionary NeoOwner::_op_move(const Dictionary &p_params, bool &r_wrote) {
 				}
 			}
 			_restore(written);
+			NeoCrash::wrote("put everything back");
 			return _refusal(vformat("%s could not be moved to %s (error %d). Nothing was changed.", item.from, item.to, int(err)));
 		}
 		done.push_back(item);
@@ -1013,6 +1129,7 @@ Dictionary NeoOwner::_op_copy(const Dictionary &p_params, bool &r_wrote) {
 			}
 			err = NeoIndex::write_text(copy, out, bom);
 		} else {
+			NeoCrash::wrote("wrote " + copy);
 			err = access->copy(path, copy);
 			if (err == OK && !uid_text.is_empty() && !FileAccess::exists(path + ".import") && !FileAccess::exists(path + ".uid")) {
 				ResourceSaver::set_uid(copy, new_ids[path]); // A binary resource keeps its uid inside.
@@ -1306,6 +1423,7 @@ Dictionary NeoOwner::_op_remove(const Dictionary &p_params, bool &r_wrote) {
 		}
 		for (const String &path : doomed) {
 			Error err = OK;
+			NeoCrash::wrote((permanent ? "deleted " : "moved to the trash: ") + path);
 			if (permanent) {
 				if (access->dir_exists(path)) {
 					Ref<DirAccess> inside = DirAccess::open(path);

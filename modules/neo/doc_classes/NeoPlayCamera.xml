@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="NeoPlayCamera" inherits="RefCounted" api_type="core" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A camera for films.
+	</brief_description>
+	<description>
+		Takes the view from the game's camera and gives it back. Get it from [member NeoPlay.camera].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="follow">
+			<return type="void" />
+			<param index="0" name="target" type="Object" />
+			<param index="1" name="offset" type="Vector3" default="Vector3(0, 3, 6)" />
+			<param index="2" name="fov" type="float" default="50.0" />
+			<description>
+				Looks at a [Node3D] from [param offset] and moves with it.
+			</description>
+		</method>
+		<method name="game">
+			<return type="void" />
+			<description>
+				Gives the view back to the game's own camera.
+			</description>
+		</method>
+		<method name="get_node" qualifiers="const">
+			<return type="Object" />
+			<description>
+				The [Camera3D] itself, or [code]null[/code] before it was used.
+			</description>
+		</method>
+		<method name="look">
+			<return type="void" />
+			<param index="0" name="from" type="Vector3" />
+			<param index="1" name="at" type="Vector3" />
+			<param index="2" name="fov" type="float" default="50.0" />
+			<description>
+				Looks from one point at another.
+			</description>
+		</method>
+		<method name="side">
+			<return type="void" />
+			<param index="0" name="target" type="Object" />
+			<param index="1" name="distance" type="float" default="6.0" />
+			<param index="2" name="height" type="float" default="1.5" />
+			<param index="3" name="fov" type="float" default="50.0" />
+			<description>
+				Looks at a [Node3D] from its right side.
+			</description>
+		</method>
+	</methods>
+</class>

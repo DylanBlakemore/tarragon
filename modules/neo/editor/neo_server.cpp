@@ -150,7 +150,15 @@ void NeoServer::_send(uint64_t p_client, const Dictionary &p_message) {
 	if (!client) {
 		return; // The client went away while its request was pending.
 	}
-	const CharString line = (JSON::stringify(p_message, "", false) + "\n").utf8();
+	String text = JSON::stringify(p_message, "", false);
+	// The writer leaves control characters as they are, and the colour codes of a
+	// log would make the line invalid.
+	for (int c = 1; c < 0x20; c++) {
+		if (text.contains_char(char32_t(c))) {
+			text = text.replace(String::chr(c), "\\u" + String::num_int64(c, 16).lpad(4, "0"));
+		}
+	}
+	const CharString line = (text + "\n").utf8();
 	const int old_size = client->outbuf.size();
 	client->outbuf.resize(old_size + line.length());
 	memcpy(client->outbuf.ptrw() + old_size, line.get_data(), line.length());
@@ -224,6 +232,15 @@ void NeoServer::_reply_error(uint64_t p_client, const Variant &p_id, int p_code,
 		if (client->cancelled.erase(key)) {
 			return;
 		}
+		if (p_code == RPC_RESTARTING) {
+			// For "neo mcp", which sends the request again. The client never sees it.
+			Dictionary restarting;
+			restarting["code"] = p_code;
+			restarting["message"] = p_message;
+			message["error"] = restarting;
+			_send(p_client, message);
+			return;
+		}
 		// MCP reports a tool's failure inside a normal result, where the model
 		// can read it and correct the call.
 		Dictionary text;
@@ -253,13 +270,34 @@ void NeoServer::_reply_error(uint64_t p_client, const Variant &p_id, int p_code,
 	_send(p_client, message);
 }
 
+void NeoServer::set_recovery_notice(const Dictionary &p_notice) {
+	MutexLock lock(mutex);
+	recovery_notice = p_notice;
+}
+
 void NeoServer::reply(uint64_t p_client, const Variant &p_id, const Variant &p_result, int p_exit_code) {
 	MutexLock lock(mutex);
+	if (!recovery_notice.is_empty() && p_result.get_type() == Variant::DICTIONARY) {
+		Dictionary result = Dictionary(p_result).duplicate();
+		result["recovery"] = recovery_notice;
+		_reply(p_client, p_id, result, p_exit_code);
+		return;
+	}
 	_reply(p_client, p_id, p_result, p_exit_code);
+}
+
+void NeoServer::reply_plain(uint64_t p_client, const Variant &p_id, const Variant &p_result) {
+	MutexLock lock(mutex);
+	_reply(p_client, p_id, p_result, EXIT_OK);
 }
 
 void NeoServer::reply_error(uint64_t p_client, const Variant &p_id, int p_code, const String &p_message, int p_exit_code) {
 	MutexLock lock(mutex);
+	if (!recovery_notice.is_empty() && p_code != RPC_RESTARTING) {
+		const String notice = vformat("%s (The engine is in recovery mode: %s)", p_message, recovery_notice.get("reason", ""));
+		_reply_error(p_client, p_id, p_code, notice, p_exit_code);
+		return;
+	}
 	_reply_error(p_client, p_id, p_code, p_message, p_exit_code);
 }
 
@@ -270,6 +308,9 @@ Dictionary NeoServer::_busy_status() const {
 	status["ready"] = false;
 	status["busy"] = true;
 	status["busy_ms"] = int64_t(OS::get_singleton()->get_ticks_msec() - last_main_poll_msec);
+	if (!recovery_notice.is_empty()) {
+		status["recovery"] = recovery_notice;
+	}
 	status["note"] = "The owner's main thread is busy, most likely importing. Requests wait until it is done.";
 	return status;
 }
@@ -413,6 +454,7 @@ void NeoServer::_handle_mcp(uint64_t p_client, Client &p_state, const Dictionary
 		request.id = id;
 		request.method = found->method;
 		request.params = _as_dictionary(arguments);
+		request.mcp = true;
 		queue.push_back(request);
 	} else {
 		_reply_error(p_client, id, RPC_METHOD_NOT_FOUND, vformat("Method not found: %s", method), EXIT_USAGE);
@@ -436,6 +478,7 @@ void NeoServer::_handle_line(uint64_t p_client, const String &p_line) {
 		Dictionary hello;
 		hello["neo"] = 1;
 		hello["ok"] = String(message.get("token", "")) == token;
+		hello["client"] = p_client; // Names this client's commands in .godot/neo/ops-<pid>.log.
 		client->authed = hello["ok"];
 		client->mcp = bool(message.get("mcp", false));
 		// Set when "neo mcp" reconnects on behalf of a client that has already

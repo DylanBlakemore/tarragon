@@ -82,6 +82,8 @@ class Harness:
         except ValueError:
             data = None
             print("    (output was not JSON) %r" % text[:400])
+        if done.returncode == 3 and isinstance(data, dict) and "error" in data:
+            print("    (exit 3 after %.1f s) %s: %s" % (seconds, " ".join(args)[:80], (data["error"] or {}).get("message", "")[-1800:]))
         return done.returncode, data, seconds
 
     def neo_async(self, *args):
@@ -151,6 +153,22 @@ def run_checks(h, skip_gui):
         timeout=120,
     )
     run_output = (run.stdout + run.stderr).decode("utf-8", "replace")
+
+    # A script the owner knows and has not loaded gains, renames and loses its class.
+    def class_change(text):
+        h.write("scripts/later.gd", text)
+        _, result, _ = h.neo("sync")
+        classes = (result or {}).get("classes", {})
+        names = [[c["name"] for c in classes.get(key, [])] for key in ("added", "removed")]
+        return names + [[e["message"] for e in (result or {}).get("errors", [])]]
+
+    class_change("extends RefCounted\n")
+    h.write("scripts/uses_later.gd", "extends RefCounted\n\n\nfunc make() -> Later:\n\treturn Later.new()\n")
+    gained = class_change("class_name Later\nextends RefCounted\n")
+    h.write("scripts/uses_later.gd", "extends RefCounted\n\n\nfunc make() -> Latest:\n\treturn Latest.new()\n")
+    renamed = class_change("class_name Latest\nextends RefCounted\n")
+    h.write("scripts/uses_later.gd", "extends RefCounted\n")
+    lost = class_change("extends RefCounted\n")
     h.check(
         2,
         "new class_name script and PNG from the shell",
@@ -160,6 +178,9 @@ def run_checks(h, skip_gui):
             ("imported lists the PNG: %s" % data.get("imported"), "res://art/blob.png" in data.get("imported", [])),
             ("classes added include Enemy: %s" % added, "Enemy" in added),
             ("a --script run uses the class", "ENEMY_OK grr" in run_output),
+            ("a known script gains a class that another uses: %s" % gained, gained == [["Later"], [], []]),
+            ("and renames it: %s" % renamed, renamed == [["Latest"], ["Later"], []]),
+            ("and loses it: %s" % lost, lost == [[], ["Latest"], []]),
             ("took %.2f s" % seconds, True),
         ],
     )
@@ -272,7 +293,9 @@ def run_checks(h, skip_gui):
     if skip_gui:
         print("[SKIP] 6. editor window picks up shell changes (--skip-gui)")
     else:
-        gui = subprocess.Popen([h.engine, "--editor", "--path", h.project], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        window_log = os.path.join(os.path.dirname(h.project), "window.log")
+        gui = subprocess.Popen([h.engine, "--editor", "--path", h.project], stdout=open(window_log, "wb"), stderr=subprocess.STDOUT)
+        opened = time.monotonic()
         mode = None
         ready = False
         deadline = time.monotonic() + 180
@@ -284,6 +307,9 @@ def run_checks(h, skip_gui):
                 break
             time.sleep(0.5)
         gui_pid = (status or {}).get("pid")
+        if mode != "gui":
+            print("the window: exit code %s after %.1f s, last status %s" % (gui.poll(), time.monotonic() - opened, status))
+            print(open(window_log, "rb").read().decode("utf-8", "replace")[-1500:])
         time.sleep(2.0)
         h.write("scripts/from_shell.gd", "class_name FromShell\nextends Node\n")
         h.write("art/from_shell.png", png_bytes(8, 8, (40, 200, 40)))

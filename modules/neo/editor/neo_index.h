@@ -88,7 +88,7 @@ private:
 	int files_read = 0;
 
 	void _visit(EditorFileSystemDirectory *p_dir, Vector<String> *r_added);
-	bool _update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified);
+	bool _update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified, bool p_imported = false);
 	static void _scan(const String &p_path, const String &p_text, File &r_file);
 	static void _scan_script(const String &p_path, const String &p_text, File &r_file);
 	static void _scan_text_resource(const String &p_path, const String &p_text, File &r_file);

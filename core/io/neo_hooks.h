@@ -55,6 +55,11 @@ struct NeoHooks {
 	// The scene at p_path is about to be instantiated.
 	static void (*scene_instantiating)(const String &p_path);
 
+	// The editor's file scan met a file it did not know, before it reads the
+	// file's identity, or is about to delete the sidecars of a file that is gone
+	// (p_removed). The first is called from the scan thread.
+	static void (*scan_identity)(const String &p_path, bool p_removed);
+
 	// When set, the text resource saver writes its next file here in place of
 	// the path it was given, while naming the given path in the content.
 	static String text_save_redirect;
@@ -64,6 +69,33 @@ struct NeoHooks {
 	static String project_text_at_load;
 	static bool project_text_at_load_valid;
 
+	/* Crashes (modules/neo/editor/neo_crash.h) */
+
+	// The process starts (p_begin) or ends work on one file whose content could
+	// crash it. p_kind is "scan", "import", "check" or "resource". The answer to a
+	// start is false when the file crashed the engine before and is to be left
+	// alone. Called from any thread, and nested on one thread.
+	static bool (*file_work)(const String &p_path, const char *p_kind, bool p_begin);
+	// The process is crashing. Called first thing by the crash handler.
+	static void (*crashed)(uint32_t p_code);
+	// Nobody is there to answer a message box: what it would say is printed, and
+	// a crash ends the process at once. Set by --neo-serve, --neo-window and --neo-run.
+	static bool unattended;
+
+	/* Runs (modules/neo/runtime). These are set from the command line of a game process. */
+
+	// --neo-hidden: the main window is created and never shown, and the real
+	// renderer draws into it. Nothing takes focus, grabs the mouse or changes
+	// the cursor.
+	static bool hidden_window;
+	// --neo-user-dir <dir>: what user:// is, in place of the project's own folder.
+	static String user_dir;
+	static String cache_dir; // Shader and pipeline caches that runs share, when set.
+	// --neo-run <file>: the description of the run this process is.
+	static String run_spec;
+	// Called during startup of a game process, with one of the NEO_STAGE_* values.
+	static void (*game_stage)(int p_stage);
+
 	static void report_load_issue(const String &p_file, const char *p_kind, const String &p_where, const String &p_detail) {
 		if (load_issue) {
 			load_issue(p_file, p_kind, p_where, p_detail);
@@ -71,8 +103,35 @@ struct NeoHooks {
 	}
 };
 
+// Marks the work on one file for as long as it lives.
+class NeoFileWork {
+	const String path;
+	const char *kind = nullptr;
+	bool allowed = true;
+
+public:
+	bool is_allowed() const { return allowed; }
+
+	NeoFileWork(const String &p_path, const char *p_kind) :
+			path(p_path), kind(p_kind) {
+		allowed = !NeoHooks::file_work || NeoHooks::file_work(path, kind, true);
+	}
+	~NeoFileWork() {
+		if (allowed && NeoHooks::file_work) {
+			NeoHooks::file_work(path, kind, false);
+		}
+	}
+	NeoFileWork(const NeoFileWork &) = delete;
+	NeoFileWork &operator=(const NeoFileWork &) = delete;
+};
+
 // What ResourceSaver::save returns when the resource_saving hook refuses.
 #define NEO_ERR_SAVE_REFUSED ERR_FILE_ALREADY_IN_USE
+
+// The main loop exists. No autoload has been created yet.
+#define NEO_STAGE_MAIN_LOOP 0
+// Autoloads and the main scene are instantiated, and nothing has entered the tree.
+#define NEO_STAGE_STARTED 1
 
 #define NEO_LOSS_UNKNOWN_PROPERTY "unknown_property"
 #define NEO_LOSS_VANISHED_NODE "vanished_node"

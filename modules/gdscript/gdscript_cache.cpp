@@ -36,6 +36,7 @@
 #include "gdscript_parser.h"
 
 #include "core/io/file_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/templates/rb_set.h"
 #include "core/templates/vector.h"
@@ -72,6 +73,16 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
 
 	if (p_new_status < status) {
 		return OK;
+	}
+
+	// neo: names the script a crash happens in, which can be one that the script
+	// being checked depends on.
+	NeoFileWork work(path, "check");
+	if (!work.is_allowed() && result == OK) {
+		get_parser()->clear();
+		get_parser()->parse(String(), path, false);
+		status = FULLY_SOLVED;
+		result = ERR_SKIP;
 	}
 
 	while (result == OK && p_new_status > status) {

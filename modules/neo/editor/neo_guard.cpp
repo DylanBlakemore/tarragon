@@ -381,7 +381,7 @@ String NeoGuard::Issue::message() const {
 	if (kind == "dropped_connection") {
 		return vformat("The connection %s is not written by a save, because one of its nodes does not exist.", detail);
 	}
-	if (kind == "load_failed") {
+	if (kind == "load_failed" || kind == "crash") {
 		return detail;
 	}
 	return kind + ": " + where + " " + detail;

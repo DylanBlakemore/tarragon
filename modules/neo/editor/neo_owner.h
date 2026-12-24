@@ -6,9 +6,11 @@
 
 #pragma once
 
+#include "neo_crash.h"
 #include "neo_guard.h"
 #include "neo_index.h"
 #include "neo_project_lock.h"
+#include "neo_script_check.h"
 #include "neo_server.h"
 #include "neo_watcher.h"
 
@@ -75,6 +77,8 @@ class NeoOwner : public EditorPlugin {
 		Dictionary op_params;
 		bool op_done = false;
 		bool op_wrote = false;
+		bool op_async = false; // The command answers by itself later (run, test).
+		bool mcp = false;
 		Dictionary op_result;
 		uint64_t needs_gen = 0;
 		uint64_t flush_deadline_msec = 0;
@@ -136,6 +140,28 @@ class NeoOwner : public EditorPlugin {
 	HashMap<String, Vector<Diagnostic>> script_warnings;
 	List<String> validate_queue;
 	HashSet<String> validate_queued;
+
+	// What the last check of each script found out about it. A script is checked
+	// again when one it uses changes in a way it can see.
+	struct ScriptFacts {
+		uint32_t interface_hash = 0;
+		HashSet<String> used;
+		uint64_t modified = 0;
+	};
+	NeoScriptCheck script_check;
+	HashMap<String, ScriptFacts> script_facts;
+	HashSet<String> changed_scripts; // Changed on disk and not checked since.
+	HashSet<String> lost_paths; // Gone since the last scan.
+	HashMap<String, int> notices; // How often a script made others be checked since the last scan.
+	uint64_t scripts_validated = 0;
+	// For "status": where the time went.
+	uint64_t first_scan_msec = 0;
+	uint64_t index_msec = 0;
+	uint64_t check_started_msec = 0;
+	uint64_t check_started_count = 0;
+	uint64_t last_check_msec = 0;
+	uint64_t last_check_count = 0;
+	bool inflight_blind = false; // The scan was not told which files changed.
 
 	/* Stage 2: safe writes and canonical form (neo_owner_guard.cpp) */
 
@@ -220,6 +246,18 @@ class NeoOwner : public EditorPlugin {
 	void _arm_flush(PendingSync &r_sync);
 	void _after_scan_stage3();
 	void _adopt_sidecars();
+	// The same for files that move while a scan runs. The caches last for one scan.
+	HashMap<String, String> scan_gone; // Paths that are gone, with their content's MD5.
+	HashMap<String, String> scan_fresh; // New files without sidecars, likewise.
+	HashSet<String> scan_missing; // Dirty paths that were gone when the scan started.
+	HashMap<String, String> scan_moves; // Old path to new. Kept until the move is reported.
+	int scan_wait_left = 0; // Milliseconds.
+	static void _hook_scan_identity(const String &p_path, bool p_removed);
+	void _adopt_during_scan(const String &p_path, bool p_removed);
+	bool _match_during_scan(const String &p_path, bool p_removed);
+	String _md5_when_known(const String &p_path) const;
+	static bool _has_sidecar(const String &p_path);
+	static void _move_sidecars(const String &p_from, const String &p_to);
 	void _append_reference_errors(Array &r_errors);
 	Dictionary _run_operation(PendingSync &r_sync);
 
@@ -245,6 +283,144 @@ class NeoOwner : public EditorPlugin {
 	Dictionary _op_doctor(const Dictionary &p_params, bool &r_wrote);
 	Dictionary _op_rename(const Dictionary &p_params, bool &r_wrote);
 
+	/* Stage 4: runs, gyms and tests (neo_owner_runs.cpp) */
+
+	// A game process this owner started.
+	struct Run {
+		String id;
+		String key; // Proves a poll comes from this run's process.
+		String kind = "run"; // "run", or "host" for a test host.
+		String owner_name;
+		String target;
+		String gym;
+		String dir; // Absolute OS path of .godot/neo/runs/<id>.
+		String state = "queued"; // queued, running, done.
+		String host_mode; // For a host: "headless" or "render".
+		Dictionary spec;
+		Vector<String> process_args;
+		int64_t pid = 0;
+		uint64_t queued_msec = 0;
+		uint64_t started_msec = 0;
+		uint64_t ended_msec = 0;
+		uint64_t first_poll_msec = 0;
+		uint64_t last_poll_msec = 0;
+		uint64_t last_used_msec = 0;
+		uint64_t kill_at_msec = 0; // Set once a stop was asked for.
+		uint64_t result_seen_msec = 0;
+		uint64_t memory_wait_msec = 0; // Since when it waits for memory.
+		uint64_t memory_waited_msec = 0; // How long it did.
+		double timeout_sec = 120.0;
+		bool stop_requested = false;
+		bool timed_out = false;
+		bool connected = false; // Its process has polled at least once.
+		bool restarted = false; // The first process died before the game began.
+		int64_t tick = 0;
+		String game_state;
+		int game_errors = 0;
+		Array commands; // Waiting for the process's next poll.
+		uint64_t next_command = 1;
+		uint64_t busy_command = 0; // For a host: the test command it is running.
+		Dictionary result;
+	};
+	// A request that is answered when a run ends or when one of its commands is done.
+	struct RunWaiter {
+		uint64_t client = 0;
+		Variant id;
+		String run;
+		uint64_t command = 0; // 0 waits for the run to end.
+		uint64_t deadline_msec = 0;
+		Dictionary extra; // Merged into the answer.
+	};
+	// A "test" request between arriving and being handed to a host.
+	struct TestRequest {
+		uint64_t client = 0;
+		Variant id;
+		String host_mode;
+		Array files;
+		Dictionary params;
+		Array failures; // Files that cannot be run, found before the host is asked.
+		uint64_t deadline_msec = 0;
+		uint64_t started_msec = 0;
+		bool started_host = false;
+		String host_id; // The host it waits for.
+	};
+
+	// Processes that wrote their result and are closing: pid, and when to stop waiting.
+	Vector<Pair<int64_t, uint64_t>> leaving;
+	HashMap<String, Run> runs;
+	Vector<String> run_order;
+	Vector<RunWaiter> run_waiters;
+	Vector<TestRequest> test_requests;
+	uint64_t next_run_number = 1;
+	uint64_t last_runs_tick_msec = 0;
+	bool old_runs_pruned = false;
+	HashSet<String> reload_scripts;
+	HashSet<String> reload_resources;
+	bool hosts_stale = false;
+
+	Dictionary _op_run(PendingSync &r_sync);
+	Dictionary _op_test(PendingSync &r_sync);
+	Dictionary _op_gym_list();
+	Dictionary _op_play_verbs();
+	void _diff_command(const NeoServer::Request &p_request);
+	bool _diff_folder(const String &p_given, String &r_dir, String &r_error) const;
+	static bool _films_from_params(const Dictionary &p_params, const Ref<Resource> &p_gym, Array &r_films, String &r_error);
+	bool _recording_from_params(const Dictionary &p_params, Dictionary &r_recording, String &r_error) const;
+	String _os_path(const String &p_path) const;
+	uint64_t next_diff_number = 1;
+	void _run_command(const NeoServer::Request &p_request);
+	void _run_poll(const NeoServer::Request &p_request);
+	bool _resolve_run_target(const String &p_target, String &r_scene, String &r_gym, String &r_error);
+	void _find_gyms(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const;
+	Run *_create_run(const String &p_kind, const String &p_owner);
+	bool _start_run(Run &r_run);
+	void _end_run(Run &r_run, const String &p_fallback_reason);
+	uint64_t _queue_run_command(Run &r_run, Dictionary p_command);
+	Dictionary _run_summary(const Run &p_run) const;
+	Run *_host_for(const String &p_mode, bool p_fresh, bool &r_started);
+	void _process_runs();
+	void _flush_reloads();
+	void _process_test_requests(uint64_t p_now);
+	void _after_scan_stage4();
+	void _stop_all_runs();
+	static String _client_name(const Dictionary &p_params, uint64_t p_client, bool p_mcp);
+	static Array _log_tail(const String &p_path, int p_lines);
+
+	/* Stage 4c: crashes and recovery mode (neo_owner_recovery.cpp) */
+
+	bool recovery = false;
+	Dictionary recovery_info; // .godot/neo/recovery.json: why the last normal start failed.
+	String recovery_path;
+	Dictionary recovery_files; // What can run in the editor, with its content's MD5.
+	HashMap<String, bool> tool_scripts;
+	HashMap<String, String> editor_file_md5;
+	bool recovery_look = true;
+	bool leave_recovery = false;
+	bool start_confirmed = false;
+	uint64_t settled_msec = 0;
+	bool restart_expected = false; // Another owner comes after this one, and takes its requests.
+	bool handing_over = false; // That one is an editor window.
+	Dictionary last_crash;
+
+	void _begin_recovery();
+	Dictionary _recovery_notice() const;
+	bool _is_tool_script(const String &p_path);
+	Dictionary _editor_files();
+	String _uses_digest(const String &p_path, uint64_t &r_newest) const;
+	void _release_skips();
+	void _retry_skips();
+	void _append_crash_errors(Array &r_errors) const;
+	void _after_scan_recovery();
+	void _process_recovery();
+	void _send_again(uint64_t p_client, const Variant &p_id);
+
+	// Memory for runs (neo_owner_runs.cpp).
+	int64_t free_mb = -1;
+	int64_t free_physical_mb = -1;
+	uint64_t memory_read_msec = 0;
+	bool _memory_for_run(uint64_t p_now, bool &r_only_slow);
+	String _memory_text() const;
+
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);
 	void _start_serving();
@@ -267,6 +443,11 @@ class NeoOwner : public EditorPlugin {
 
 	ScriptLanguage *_language_for(const String &p_path);
 	void _queue_validation(const String &p_path);
+	void _queue_all_scripts();
+	void _queue_dependents(const String &p_path);
+	void _queue_scripts_naming(const HashSet<String> &p_names);
+	void _queue_scripts_preloading(const HashSet<String> &p_paths);
+	void _find_unreported_scripts();
 	void _validate(const String &p_path);
 	void _collect_scripts(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const;
 	void _collect_invalid_imports(EditorFileSystemDirectory *p_dir, Array &r_paths) const;
@@ -278,6 +459,13 @@ class NeoOwner : public EditorPlugin {
 	Dictionary _status() const;
 	void _read_resource(const NeoServer::Request &p_request);
 	void _stat_file(const NeoServer::Request &p_request);
+	// The file system's lists are being rebuilt during a scan, so these wait.
+	struct WaitingStat {
+		NeoServer::Request request;
+		uint64_t deadline_msec = 0;
+	};
+	Vector<WaitingStat> waiting_stats;
+	void _process_stats();
 	void _class_info(const NeoServer::Request &p_request);
 	// Lists the owner methods that MCP clients see as tools (neo_owner_tools.cpp).
 	void _register_tools();

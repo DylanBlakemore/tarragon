@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="NeoGym" inherits="Resource" api_type="core" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		One way to run one scene.
+	</brief_description>
+	<description>
+		Names a scene with what to set on it, which input to feed it, when to stop, what to capture and what to read at the end. [code]neo gym run[/code] and [code]neo run[/code] take the file's name without its extension.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="args" type="PackedStringArray" setter="set_args" getter="get_args" default="PackedStringArray()">
+			What [method OS.get_cmdline_user_args] returns.
+		</member>
+		<member name="capture_at" type="PackedInt32Array" setter="set_capture_at" getter="get_capture_at" default="PackedInt32Array()">
+			Ticks to save a PNG at.
+		</member>
+		<member name="capture_at_end" type="bool" setter="set_capture_at_end" getter="get_capture_at_end" default="true">
+			Save a PNG at the end.
+		</member>
+		<member name="capture_every" type="int" setter="set_capture_every" getter="get_capture_every" default="0">
+			Save a PNG every this many ticks.
+		</member>
+		<member name="description" type="String" setter="set_description" getter="get_description" default="&quot;&quot;">
+			What the gym shows.
+		</member>
+		<member name="expect" type="Dictionary" setter="set_expect" getter="get_expect" default="{}">
+			What must be true at the end: name to expression.
+		</member>
+		<member name="films" type="Array" setter="set_films" getter="get_films" default="[]">
+			Stretches to film, each a dictionary with the options of [method NeoPlay.film] and [code]name[/code]. Ticks count from the start of the run.
+		</member>
+		<member name="overrides" type="Dictionary" setter="set_overrides" getter="get_overrides" default="{}">
+			Properties of the scene's root by name, set before it is ready. [code]"Child/Path:property"[/code] sets one of a node below it.
+		</member>
+		<member name="play" type="String" setter="set_play" getter="get_play" default="&quot;&quot;">
+			A script with [code]play(play: NeoPlay)[/code] that drives the scene. The run ends with it.
+		</member>
+		<member name="report" type="Dictionary" setter="set_report" getter="get_report" default="{}">
+			Values to read at the end: name to expression.
+		</member>
+		<member name="resolution" type="Vector2i" setter="set_resolution" getter="get_resolution" default="Vector2i(0, 0)">
+			Size of the window. 0, 0 leaves the project's own.
+		</member>
+		<member name="scene" type="String" setter="set_scene" getter="get_scene" default="&quot;&quot;">
+			The scene to run, or a script that extends [SceneTree].
+		</member>
+		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="-1">
+			Seed of the global random number generator. -1 picks one.
+		</member>
+		<member name="start_when" type="String" setter="set_start_when" getter="get_start_when" default="&quot;&quot;">
+			An expression. The first tick is the one after it becomes true.
+		</member>
+		<member name="stop_after_frames" type="int" setter="set_stop_after_frames" getter="get_stop_after_frames" default="0">
+			Physics ticks to run for.
+		</member>
+		<member name="stop_when" type="String" setter="set_stop_when" getter="get_stop_when" default="&quot;&quot;">
+			An expression that ends the run when it is true.
+		</member>
+		<member name="timeline" type="Array" setter="set_timeline" getter="get_timeline" default="[]">
+			Input events, each a dictionary as [code]neo run --input[/code] takes.
+		</member>
+		<member name="timeout" type="float" setter="set_timeout" getter="get_timeout" default="0.0">
+			Seconds of wall-clock time. 0 leaves the default.
+		</member>
+	</members>
+</class>

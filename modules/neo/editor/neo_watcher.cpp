@@ -69,6 +69,11 @@ void NeoWatcher::_thread_func(void *p_userdata) {
 
 		MutexLock lock(self->mutex);
 		self->queued.append_array(batch);
+		if (self->recording) {
+			for (const String &path : batch) {
+				self->recorded.insert(path);
+			}
+		}
 	}
 
 	CloseHandle(overlapped.hEvent);
@@ -121,6 +126,31 @@ void NeoWatcher::drain(Vector<String> &r_paths, bool &r_overflowed) {
 	queued.clear();
 	r_overflowed = overflowed;
 	overflowed = false;
+}
+
+void NeoWatcher::record(bool p_on) {
+	MutexLock lock(mutex);
+	recording = p_on;
+	recorded.clear();
+	if (p_on) {
+		for (const String &path : queued) {
+			recorded.insert(path);
+		}
+	}
+}
+
+bool NeoWatcher::has_recorded(const String &p_path) {
+	MutexLock lock(mutex);
+	return recorded.has(p_path);
+}
+
+Vector<String> NeoWatcher::get_recorded() {
+	MutexLock lock(mutex);
+	Vector<String> paths;
+	for (const String &path : recorded) {
+		paths.push_back(path);
+	}
+	return paths;
 }
 
 bool NeoWatcher::has_failed() {

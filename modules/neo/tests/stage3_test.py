@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -986,6 +987,31 @@ def run_port(engine, client, source, dry_folder, move_folder):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def check_move_during_scan(s):
+    """Files that move while a scan walks the folders. The delays aim at that moment."""
+    h = s.fresh("scan_mv")
+    uids = {"common.gd": uid_of(h, "res://actors/common.gd"), "icon.png": uid_of(h, "res://icon.png")}
+    places = {"common.gd": "actors", "icon.png": ""}
+    h.neo("sync")
+    lost = []
+    rounds = 24
+    for i in range(rounds):
+        folder = "moved%d" % i
+        # This starts a scan about 60 ms later.
+        os.makedirs(os.path.join(h.project, folder))
+        time.sleep(0.03 + (i % 12) * 0.01)
+        for name in places:
+            os.rename(os.path.join(h.project, places[name], name), os.path.join(h.project, folder, name))
+            places[name] = folder
+        h.neo("sync")
+        for name, folder in places.items():
+            now = uid_of(h, "res://%s/%s" % (folder, name))
+            if now != uids[name]:
+                lost.append("%s in round %d" % (name, i))
+                uids[name] = now
+    h.check(12, "files that move while a scan runs keep their uids", [("%d moves of 2 files, lost: %s" % (rounds, lost or "none"), not lost)])
+
+
 CHECKS = [
     (1, check_refs),
     (2, check_move_file),
@@ -998,6 +1024,7 @@ CHECKS = [
     (9, check_rename_node),
     (10, check_doctor),
     (11, check_window),
+    (12, check_move_during_scan),
 ]
 
 

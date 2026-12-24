@@ -131,6 +131,11 @@ void NeoOwner::_collect_text_resources(EditorFileSystemDirectory *p_dir, Vector<
 // scene that means instancing it and packing the nodes again, which is where
 // the engine quietly drops what no longer fits.
 void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report) {
+	NeoFileWork work(p_path, "resource");
+	if (!work.is_allowed()) {
+		_add_issue(r_report.issues, p_path, "crash", "resource", "The engine crashed while loading this file, so it is skipped until it changes.");
+		return;
+	}
 	Error err = OK;
 	const Vector<uint8_t> disk = FileAccess::get_file_as_bytes(p_path, &err);
 	if (err != OK) {
@@ -270,6 +275,7 @@ bool NeoOwner::_write_canonical(const String &p_path, const ResourceReport &p_re
 			r_error = "The file could not be opened for writing.";
 			return false;
 		}
+		NeoCrash::wrote("wrote " + p_path);
 		file->store_buffer(p_report.canonical_bytes.ptr(), p_report.canonical_bytes.size());
 	}
 
@@ -290,6 +296,10 @@ void NeoOwner::_check_resource(const String &p_path) {
 	}
 	ResourceReport report;
 	_inspect_resource(p_path, report);
+	if (NeoCrash::is_skipped(p_path, "resource")) {
+		resource_states.erase(p_path); // _append_crash_errors() reports it.
+		return;
+	}
 
 	ResourceState state;
 	state.issues = report.issues;
@@ -322,7 +332,7 @@ void NeoOwner::_process_resources() {
 void NeoOwner::_append_resource_errors(Array &r_errors) const {
 	Vector<String> paths;
 	for (const KeyValue<String, ResourceState> &E : resource_states) {
-		if (!E.value.issues.is_empty()) {
+		if (!E.value.issues.is_empty() && !NeoCrash::is_skipped(E.key, "resource")) {
 			paths.push_back(E.key);
 		}
 	}
@@ -426,6 +436,10 @@ void NeoOwner::_apply_disk_change(const String &p_path) {
 	if (cached.is_null()) {
 		return;
 	}
+	NeoFileWork work(p_path, "resource");
+	if (!work.is_allowed()) {
+		return;
+	}
 	Ref<PackedScene> fresh = ResourceLoader::load(p_path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
 	if (fresh.is_null()) {
 		return;
@@ -471,6 +485,19 @@ void NeoOwner::_apply_config_changes() {
 						InputMap::get_singleton()->load_from_project_settings();
 						break;
 					}
+				}
+				HashSet<String> names;
+				bool rules_changed = false;
+				for (const String &key : keys) {
+					if (key.begins_with("autoload")) {
+						names.insert(key.get_slicec('/', 1));
+					}
+					rules_changed = rules_changed || key.begins_with("debug/gdscript/");
+				}
+				if (rules_changed) {
+					_queue_all_scripts();
+				} else if (!names.is_empty()) {
+					_queue_scripts_naming(names);
 				}
 				if (!keys.is_empty()) {
 					_journal("settings", NeoGuard::config_path(NeoGuard::CONFIG_PROJECT), String(",").join(keys));
@@ -690,7 +717,7 @@ Dictionary NeoOwner::_format(const PendingSync &p_sync) {
 		}
 		for (const NeoGuard::Issue &issue : state->issues) {
 			Dictionary item;
-			item["kind"] = issue.kind == "load_failed" ? "load" : "loss";
+			item["kind"] = issue.kind == "load_failed" ? "load" : (issue.kind == "crash" ? "crash" : "loss");
 			item["path"] = path;
 			item["message"] = issue.message();
 			errors.push_back(item);
@@ -762,6 +789,7 @@ void NeoOwner::_project_command(const NeoServer::Request &p_request) {
 		}
 		// A null value takes the setting out of the file.
 		settings->set_setting(key, value);
+		NeoCrash::wrote("wrote res://project.godot");
 		const Error err = settings->save();
 		if (err != OK) {
 			server.reply_error(p_request.client, p_request.id, NeoServer::RPC_REFUSED, vformat("project.godot was not saved (error %d). The reason is in engine_errors of the next sync.", int(err)), NeoServer::EXIT_PROJECT_ERRORS);
@@ -840,6 +868,7 @@ void NeoOwner::_export_command(const NeoServer::Request &p_request) {
 		} else {
 			preset->set(key, value);
 		}
+		NeoCrash::wrote(String("wrote ") + NeoGuard::config_path(NeoGuard::CONFIG_EXPORT_PRESETS));
 		exporter->neo_save_now();
 		result["saved"] = true;
 		if (!NeoGuard::config_is_current(NeoGuard::CONFIG_EXPORT_PRESETS)) {
@@ -940,6 +969,7 @@ void NeoOwner::_scene_command(const NeoServer::Request &p_request) {
 		undo_redo->commit_action();
 	} else if (method == "scene.save") {
 		NeoGuard::take_refusals();
+		NeoCrash::wrote("wrote " + path);
 		editor->save_scene_if_open(path);
 		const Vector<NeoGuard::Refusal> refusals = NeoGuard::take_refusals();
 		for (const NeoGuard::Refusal &refusal : refusals) {

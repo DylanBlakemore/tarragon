@@ -32,6 +32,7 @@
 
 #include "core/io/certs_compressed.gen.h"
 #include "core/io/dir_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/file_access.h"
 #include "core/os/main_loop.h"
 #include "core/os/os.h"
@@ -106,6 +107,10 @@
 #endif
 
 void OS_LinuxBSD::alert(const String &p_alert, const String &p_title) {
+	if (NeoHooks::unattended) {
+		::print_error(p_title + ": " + p_alert); // neo: nobody is there to close a message box.
+		return;
+	}
 	const char *message_programs[] = { "zenity", "kdialog", "Xdialog", "xmessage" };
 
 	String path = get_environment("PATH");

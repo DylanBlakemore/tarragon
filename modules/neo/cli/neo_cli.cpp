@@ -19,7 +19,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -45,6 +47,7 @@ typedef SOCKET socket_t;
 #include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
+#include <cerrno>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -66,6 +69,7 @@ enum {
 
 static const int64_t LONG_TIMEOUT_MS = 10 * 60 * 1000;
 static const int64_t SHORT_TIMEOUT_MS = 30 * 1000;
+static const unsigned long LOG_MAX_BYTES = 4 * 1024 * 1024;
 
 static const char *USAGE =
 		"neo: client of a neogodot project owner.\n"
@@ -75,9 +79,12 @@ static const char *USAGE =
 		"Commands:\n"
 		"  sync [--full] [--warnings] [--since <cursor>]\n"
 		"                    Bring the owner up to date with the files on disk and\n"
-		"                    report what changed: imports, classes, errors.\n"
-		"  check [--warnings]\n"
-		"                    sync, then validate every script in the project.\n"
+		"                    report what changed: imports, classes, errors. Checks the\n"
+		"                    changed scripts and the scripts that use them.\n"
+		"  check [--warnings] [--retry]\n"
+		"                    sync, then validate every script, scene and resource.\n"
+		"                    A file that crashed the engine is skipped until it\n"
+		"                    changes; --retry tries those again.\n"
 		"  fmt [--check] [path ...]\n"
 		"                    sync, then rewrite scenes and resources (.tscn, .tres) in\n"
 		"                    the engine's own form. Paths are files or folders; the\n"
@@ -105,8 +112,60 @@ static const char *USAGE =
 		"  doctor [--fix] [path ...]\n"
 		"                    Find references and UIDs that no longer hold. --fix\n"
 		"                    repairs the ones that have one right answer.\n"
+		"  run <scene|script|gym> [options] [-- game arguments]\n"
+		"                    Run the game in a process of its own, with a window that\n"
+		"                    is never shown, at a fixed step as fast as it goes.\n"
+		"                    Prints what happened: errors, captures, report values.\n"
+		"                      --set name=value      A property of the scene's root.\n"
+		"                      --frames N | --seconds S | --until EXPR\n"
+		"                      --start-when EXPR     Tick 0 is when this is true.\n"
+		"                      --timeout S           Wall-clock limit, default 120.\n"
+		"                      --seed N              Seed of the global RNG.\n"
+		"                      --capture F,F  --capture-every N  --no-capture-end\n"
+		"                      --film FROM-TO/EVERY  Frames as one contact sheet PNG,\n"
+		"                                            for example 40-160/4. With:\n"
+		"                        --film-while EXPR   Film while this is true.\n"
+		"                        --label EXPR        Written on each frame.\n"
+		"                        --crop NODE         The area around a node.\n"
+		"                        --film-size WxH     Of one frame, default 400 wide.\n"
+		"                        --video             An animated WebP as well.\n"
+		"                        --draw filmed       Draw only the filmed ticks.\n"
+		"                      --play SCRIPT         A script with play(play: NeoPlay)\n"
+		"                                            that drives the scene.\n"
+		"                      --input JSON|@file    A timeline of input events, or a\n"
+		"                                            recording to replay.\n"
+		"                      --record FILE         Write the input to a recording.\n"
+		"                      --checkpoint EXPR     A value a replay must repeat.\n"
+		"                      --checkpoint-every N  Default 30 ticks.\n"
+		"                      --report name=EXPR    A value to read at the end.\n"
+		"                      --expect name=EXPR    Must be true at the end.\n"
+		"                      --resolution WxH  --show  --real-user-dir\n"
+		"                      --detach              Print the id and return. The run\n"
+		"                                            then keeps real time (--fast\n"
+		"                                            steps it as fast as it goes).\n"
+		"                      --as NAME             Who owns the run (or NEO_CLIENT).\n"
+		"  run list [--all]  The runs of this project.\n"
+		"  run status|wait|stop|restart <id> [--force]\n"
+		"  run capture <id> [name]\n"
+		"  run eval <id> <expression>\n"
+		"  run input <id> <JSON|@file> [--force]\n"
+		"  play verbs        The game's own commands, from its NeoPlayDriver script.\n"
+		"  play call <id> <verb> [JSON|@file] [--timeout S] [--force]\n"
+		"                    Call one in a live run and wait until it is done.\n"
+		"  diff <run|folder> <run|folder> [--tolerance N] [--share F] [--out DIR]\n"
+		"                    Compare the pictures of two runs by file name.\n"
+		"  gym list          The gyms of the project (resources of class NeoGym).\n"
+		"  gym run <id> [options]\n"
+		"                    The same as \"run <id>\".\n"
+		"  test [path ...] [--case NAME] [--fresh] [--render] [--timeout S]\n"
+		"                    Run test scripts in a game process that stays up between\n"
+		"                    calls. Default path: res://tests.\n"
 		"  status            What the owner is doing. Does not start one.\n"
 		"  serve             Start a headless owner if none is running.\n"
+		"  open [--recovery] Open the editor window and wait until the project is\n"
+		"                    loaded. It takes over from a headless owner. When the\n"
+		"                    project crashes the editor it opens in recovery mode,\n"
+		"                    without tool scripts, plugins and extensions.\n"
 		"  stop [--force]    Stop the owner. --force also quits an editor window.\n"
 		"  read <path> [property ...]\n"
 		"                    A resource as the owner has it loaded.\n"
@@ -123,6 +182,9 @@ static const char *USAGE =
 		"project.godot. Paths may be res:// paths or file paths.\n"
 		"Output is one JSON document. Exit codes: 0 ok, 1 project errors, 2 usage,\n"
 		"3 owner unavailable, 4 timeout.\n"
+		"An owner that crashes is started again, and a command that only reads or syncs\n"
+		"is sent to the new one. Answers carry \"recovery\" while the engine runs in\n"
+		"recovery mode.\n"
 		"The engine binary is NEO_ENGINE, or the editor binary next to this program.\n";
 
 /* Platform helpers */
@@ -517,7 +579,19 @@ static bool wait_socket(socket_t p_socket, bool p_for_write, int64_t p_timeout_m
 	tv.tv_sec = (long)(p_timeout_ms / 1000);
 	tv.tv_usec = (long)((p_timeout_ms % 1000) * 1000);
 	const int ready = select((int)p_socket + 1, p_for_write ? nullptr : &set, p_for_write ? &set : nullptr, &errors, &tv);
+	if (ready < 0) {
+		return true; // The socket is unusable. The call that follows fails and says so.
+	}
 	return ready > 0 && FD_ISSET(p_socket, &set);
+}
+
+// Whether the last call on a socket failed only because it would have to wait.
+static bool would_block() {
+#ifdef _WIN32
+	return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+	return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
 }
 
 static bool connect_loopback(Connection &r_connection, int p_port) {
@@ -568,8 +642,8 @@ static bool send_all(Connection &p_connection, const std::string &p_data) {
 		const int got = (int)send(p_connection.socket, p_data.data() + sent, (int)(p_data.size() - sent), 0);
 		if (got > 0) {
 			sent += got;
-		} else if (!wait_socket(p_connection.socket, true, 5000)) {
-			return false;
+		} else if (!would_block() || !wait_socket(p_connection.socket, true, 5000)) {
+			return false; // A connection that was reset also counts as ready to write.
 		}
 	}
 	return true;
@@ -598,6 +672,9 @@ static ReadResult read_line(Connection &p_connection, std::string &r_line, int64
 		}
 		char chunk[65536];
 		const int got = (int)recv(p_connection.socket, chunk, sizeof(chunk), 0);
+		if (got < 0 && would_block()) {
+			continue;
+		}
 		if (got <= 0) {
 			return READ_CLOSED;
 		}
@@ -646,7 +723,16 @@ struct Child {
 	pid_t pid = -1;
 #endif
 	bool exited = false;
+	bool crashed = false; // It ended by a fault.
 	int exit_code = 0;
+
+	long long id() const {
+#ifdef _WIN32
+		return process ? (long long)GetProcessId(process) : 0;
+#else
+		return (long long)pid;
+#endif
+	}
 
 	// True once the process has ended.
 	bool poll() {
@@ -658,12 +744,14 @@ struct Child {
 			DWORD code = 0;
 			GetExitCodeProcess(process, &code);
 			exit_code = (int)code;
+			crashed = code >= 0xC0000000u;
 			exited = true;
 		}
 #else
 		int status = 0;
 		if (pid > 0 && waitpid(pid, &status, WNOHANG) == pid) {
-			exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+			exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+			crashed = WIFSIGNALED(status) && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGTERM;
 			exited = true;
 		}
 #endif
@@ -671,14 +759,20 @@ struct Child {
 	}
 };
 
-// Starts a headless owner that outlives this program and shares none of its
-// output streams. A caller that reads this program's output through a pipe would
+// Starts an owner, headless or with the editor window, that outlives this program
+// and shares none of its output streams. A caller that reads this program's output through a pipe would
 // otherwise wait for the owner to end.
-static bool spawn_owner(const std::string &p_engine, const std::string &p_root, Child &r_child, std::string &r_error) {
+static bool spawn_owner(const std::string &p_engine, const std::string &p_root, bool p_window, bool p_recovery, Child &r_child, std::string &r_error) {
 	const std::string log_path = p_root + "/.godot/neo/owner.log";
+	const char *mode = p_window ? "--neo-window" : "--neo-serve";
 #ifdef _WIN32
 	CreateDirectoryW(widen(p_root + "/.godot").c_str(), nullptr);
 	CreateDirectoryW(widen(p_root + "/.godot/neo").c_str(), nullptr);
+
+	WIN32_FILE_ATTRIBUTE_DATA log_info;
+	if (GetFileAttributesExW(widen(log_path).c_str(), GetFileExInfoStandard, &log_info) && log_info.nFileSizeLow > LOG_MAX_BYTES) {
+		MoveFileExW(widen(log_path).c_str(), widen(log_path + ".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+	}
 
 	SECURITY_ATTRIBUTES inheritable = { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
 	HANDLE log = CreateFileW(widen(log_path).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inheritable, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -715,7 +809,7 @@ static bool spawn_owner(const std::string &p_engine, const std::string &p_root, 
 			c = L'\\';
 		}
 	}
-	std::wstring command = L"\"" + widen(p_engine) + L"\" --neo-serve --path \"" + root + L"\"";
+	std::wstring command = L"\"" + widen(p_engine) + L"\" " + widen(mode) + (p_recovery ? L" --recovery-mode" : L"") + L" --path \"" + root + L"\"";
 	std::vector<wchar_t> command_buffer(command.begin(), command.end());
 	command_buffer.push_back(L'\0');
 
@@ -764,7 +858,7 @@ static bool spawn_owner(const std::string &p_engine, const std::string &p_root, 
 		if (chdir(p_root.c_str()) != 0) {
 			_exit(127);
 		}
-		execl(p_engine.c_str(), p_engine.c_str(), "--neo-serve", "--path", p_root.c_str(), (char *)nullptr);
+		execl(p_engine.c_str(), p_engine.c_str(), mode, "--path", p_root.c_str(), p_recovery ? "--recovery-mode" : (char *)nullptr, (char *)nullptr);
 		_exit(127);
 	}
 	r_child.pid = pid;
@@ -790,15 +884,18 @@ static void wait_for_exit(long long p_pid, int64_t p_timeout_ms) {
 #endif
 }
 
-static std::string log_tail(const std::string &p_root) {
-	std::string text;
-	if (!read_file(p_root + "/.godot/neo/owner.log", text)) {
-		return std::string();
+static bool process_alive(long long p_pid) {
+#ifdef _WIN32
+	HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)p_pid);
+	if (!process) {
+		return GetLastError() == ERROR_ACCESS_DENIED;
 	}
-	if (text.size() > 1500) {
-		text = text.substr(text.size() - 1500);
-	}
-	return text;
+	const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+	CloseHandle(process);
+	return alive;
+#else
+	return kill((pid_t)p_pid, 0) == 0 || errno == EPERM;
+#endif
 }
 
 /* Commands */
@@ -844,9 +941,9 @@ enum Attempt {
 };
 
 // One request to the owner at p_endpoint. r_response is the response envelope.
-static Attempt request(const Endpoint &p_endpoint, const std::string &p_request, int64_t p_deadline_ms, std::string &r_response) {
+static Attempt request(const Endpoint &p_endpoint, const std::string &p_request, int64_t p_deadline_ms, std::string &r_response, std::string *r_client = nullptr) {
 	Connection connection;
-	if (!connect_loopback(connection, p_endpoint.port)) {
+	if (!process_alive(p_endpoint.pid) || !connect_loopback(connection, p_endpoint.port)) {
 		return ATTEMPT_NO_OWNER;
 	}
 	const std::string hello = "{\"neo\":1,\"token\":" + json_escape(p_endpoint.token) + "}\n";
@@ -863,6 +960,9 @@ static Attempt request(const Endpoint &p_endpoint, const std::string &p_request,
 	if (read == READ_CLOSED || !find_member(line, "ok", ok) || ok != "true") {
 		return ATTEMPT_NO_OWNER;
 	}
+	if (r_client) {
+		find_member(line, "client", *r_client);
+	}
 
 	read = read_line(connection, r_response, p_deadline_ms);
 	if (read == READ_TIMEOUT) {
@@ -871,12 +971,539 @@ static Attempt request(const Endpoint &p_endpoint, const std::string &p_request,
 	return read == READ_LINE ? ATTEMPT_OK : ATTEMPT_LOST;
 }
 
+/* Crashes */
+
+// An owner that dies leaves .godot/neo/session behind, which says what it was
+// doing (modules/neo/editor/neo_crash.h). From that and from the exit code this
+// program decides how the next one starts: as before when one file was to blame,
+// since the next owner skips it, and in recovery mode when the engine cannot
+// start with this project. .godot/neo/recovery.json keeps that decision until a
+// normal start is due.
+
+// Exit code of an owner in recovery mode that found that a normal start is due.
+static const int EXIT_START_NORMALLY = 75;
+// JSON-RPC error of a request the owner did not start because it makes way for another.
+static const char *CODE_RESTARTING = "-32004";
+
+static const int64_t LOW_MEMORY_MB = 1024;
+static const int MAX_NAMED = 30; // Files that may crash the engine one after the other.
+static const int64_t REFUSED_WAIT_MS = 30000;
+
+static std::string recovery_path(const std::string &p_root) {
+	return p_root + "/.godot/neo/recovery.json";
+}
+
+static bool remove_file(const std::string &p_path) {
+#ifdef _WIN32
+	return DeleteFileW(widen(p_path).c_str()) != 0;
+#else
+	return unlink(p_path.c_str()) == 0;
+#endif
+}
+
+static std::vector<std::string> split_lines(const std::string &p_text) {
+	std::vector<std::string> lines;
+	std::string line;
+	for (const char c : p_text) {
+		if (c == '\n') {
+			lines.push_back(line);
+			line.clear();
+		} else if (c != '\r') {
+			line += c;
+		}
+	}
+	if (!line.empty()) {
+		lines.push_back(line);
+	}
+	return lines;
+}
+
+static size_t log_size(const std::string &p_root) {
+	std::string text;
+	return read_file(p_root + "/.godot/neo/owner.log", text) ? text.size() : 0;
+}
+
+// Terminal colours, which the engine writes into its log as well.
+static std::string without_colours(const std::string &p_text) {
+	std::string out;
+	for (size_t i = 0; i < p_text.size(); i++) {
+		if (p_text[i] == '\x1b' && i + 1 < p_text.size() && p_text[i + 1] == '[') {
+			i += 2;
+			while (i < p_text.size() && !isalpha((unsigned char)p_text[i])) {
+				i++;
+			}
+		} else {
+			out += p_text[i];
+		}
+	}
+	return out;
+}
+
+// The last lines of the owner's log from p_from on, without progress reports and
+// the lines of a backtrace that hold nothing but an address.
+static std::vector<std::string> log_lines(const std::string &p_root, size_t p_from, size_t p_count) {
+	std::string text;
+	std::vector<std::string> out;
+	if (!read_file(p_root + "/.godot/neo/owner.log", text)) {
+		return out;
+	}
+	if (p_from <= text.size()) {
+		text = text.substr(p_from);
+	}
+	for (const std::string &line : split_lines(without_colours(text))) {
+		const bool progress = line[0] == '[' && (line.find("% ]") < 8 || line.find("DONE ]") < 4);
+		if (line.empty() || progress || line.find("no debug info in PE/COFF") != std::string::npos || line.find("====") == 0 || line.find("-- END OF") == 0) {
+			continue;
+		}
+		out.push_back(line.size() > 300 ? line.substr(0, 300) : line);
+	}
+	if (out.size() > p_count) {
+		out.erase(out.begin(), out.end() - p_count);
+	}
+	return out;
+}
+
+static std::string log_tail(const std::string &p_root, size_t p_from = 0) {
+	std::string out;
+	for (const std::string &line : log_lines(p_root, p_from, 15)) {
+		out += (out.empty() ? "" : "\n") + line;
+	}
+	return out;
+}
+
+struct Death {
+	bool recorded = false;
+	bool recovery = false;
+	bool crashed = false; // A fault was caught, and the code is known.
+	unsigned long code = 0;
+	long long free_mb = -1;
+	std::string phase;
+	std::string path; // The file it was working on.
+	int files = 0;
+};
+
+// What the process p_pid left when it died. Nothing is recorded when it ended
+// well, or when another owner has started since.
+static Death read_death(const std::string &p_root, long long p_pid) {
+	Death death;
+	std::string text;
+	if (!read_file(p_root + "/.godot/neo/session", text)) {
+		return death;
+	}
+	unsigned long long crash_thread = 0;
+	std::vector<std::pair<unsigned long long, std::string>> files;
+	for (std::string line : split_lines(text)) {
+		while (!line.empty() && line.back() == ' ') {
+			line.pop_back();
+		}
+		if (line.compare(0, 4, "pid ") == 0) {
+			if (atoll(line.c_str() + 4) != p_pid) {
+				return death;
+			}
+			death.recorded = true;
+		} else if (line == "recovery 1") {
+			death.recovery = true;
+		} else if (line.compare(0, 6, "phase ") == 0) {
+			death.phase = line.substr(6);
+		} else if (line.compare(0, 6, "crash ") == 0) {
+			death.crashed = sscanf(line.c_str(), "crash %lu %llu %lld", &death.code, &crash_thread, &death.free_mb) >= 2;
+		} else if (line.compare(0, 5, "file ") == 0) {
+			const size_t at = line.find("://");
+			const size_t start = at == std::string::npos ? at : line.rfind(' ', at);
+			if (start != std::string::npos) {
+				files.push_back(std::make_pair(strtoull(line.c_str() + 5, nullptr, 10), line.substr(start + 1)));
+			}
+		}
+	}
+	death.files = (int)files.size();
+	for (const std::pair<unsigned long long, std::string> &file : files) {
+		if (death.path.empty() || (death.crashed && file.first == crash_thread)) {
+			death.path = file.second;
+		}
+	}
+	return death;
+}
+
+static std::string code_text(int p_code) {
+	char buffer[32];
+	if ((unsigned int)p_code >= 0x80000000u) {
+		snprintf(buffer, sizeof(buffer), "0x%08X", (unsigned int)p_code);
+	} else {
+		snprintf(buffer, sizeof(buffer), "%d", p_code);
+	}
+	return buffer;
+}
+
+static long long free_memory_mb() {
+#ifdef _WIN32
+	MEMORYSTATUSEX status;
+	status.dwLength = sizeof(status);
+	return GlobalMemoryStatusEx(&status) ? (long long)(status.ullAvailPageFile / (1024 * 1024)) : -1;
+#else
+	return -1;
+#endif
+}
+
+// What has gone wrong so far while one command was served.
+struct Restarts {
+	int named = 0; // An owner died with a file in hand.
+	std::string last_path;
+	int same_path = 0; // The same one, and skipping it did not help.
+	int unexplained = 0; // One ended while it started, with no fault seen.
+	int served = 0; // One died after it had started, with no file in hand.
+	int normal_due = 0;
+	int replaced = 0;
+	int64_t refused_since = 0;
+	bool force_recovery = false; // "neo open --recovery".
+};
+
+static void write_recovery(const std::string &p_root, int p_exit, const std::string &p_reason, size_t p_log_from) {
+	std::string lines;
+	for (const std::string &line : log_lines(p_root, p_log_from, 20)) {
+		lines += (lines.empty() ? "" : ",") + json_escape(line);
+	}
+	const std::string text = "{\"reason\":" + json_escape(p_reason) + ",\"exit\":" + json_escape(code_text(p_exit)) + ",\"log\":[" + lines + "]}\n";
+#ifdef _WIN32
+	FILE *file = _wfopen(widen(recovery_path(p_root)).c_str(), L"wb");
+#else
+	FILE *file = fopen(recovery_path(p_root).c_str(), "wb");
+#endif
+	if (file) {
+		fwrite(text.data(), 1, text.size(), file);
+		fclose(file);
+	}
+}
+
+// Whether another owner is to be started after one died. Decides on recovery mode
+// by writing recovery.json. p_starting: it died before the project was ready.
+static bool start_another(const std::string &p_root, Restarts &r_restarts, const Death &p_death, bool p_starting, bool p_crashed, int p_exit, bool p_was_recovery, size_t p_log_from) {
+	if (!p_death.path.empty()) {
+		r_restarts.same_path = p_death.path == r_restarts.last_path ? r_restarts.same_path + 1 : 0;
+		r_restarts.last_path = p_death.path;
+		// The next owner skips the file, at the latest the time after.
+		if (r_restarts.same_path < 3 && ++r_restarts.named <= MAX_NAMED) {
+			return true;
+		}
+	}
+	if (!p_starting) {
+		return ++r_restarts.served <= 1;
+	}
+	const long long free_mb = p_death.free_mb >= 0 ? p_death.free_mb : free_memory_mb();
+	const bool certain = (p_crashed || p_death.crashed) && !(free_mb >= 0 && free_mb < LOW_MEMORY_MB);
+	if (!certain && ++r_restarts.unexplained < 2) {
+		return true;
+	}
+	if (p_was_recovery) {
+		return false;
+	}
+	r_restarts.unexplained = 0;
+	write_recovery(p_root, p_exit, std::string("The engine ") + (certain ? "crashed" : "ended") + " with code " + code_text(p_exit) + " while it started with this project.", p_log_from);
+	return true;
+}
+
+static std::string give_up_text(const std::string &p_root, int p_exit, bool p_was_recovery, size_t p_log_from) {
+	std::string text = "The engine ended with code " + code_text(p_exit) + " while it started" + (p_was_recovery ? ", in recovery mode as well" : "") + ".";
+	const long long free_mb = free_memory_mb();
+	if (free_mb >= 0 && free_mb < LOW_MEMORY_MB) {
+		text += " Only " + std::to_string(free_mb) + " MB of memory are free.";
+	}
+	return text + " End of .godot/neo/owner.log:\n" + log_tail(p_root, p_log_from);
+}
+
+typedef std::function<Attempt(const Endpoint &)> TryOwner;
+
+// Starts an owner, and another when it dies, until p_try reaches one.
+// ATTEMPT_NO_OWNER means that none can be had, and r_error says why.
+static Attempt start_owner(const std::string &p_root, bool p_window, Restarts &r_restarts, int64_t p_deadline_ms, const TryOwner &p_try, std::string &r_error) {
+	const std::string engine = find_engine();
+	if (engine.empty() || !file_exists(engine)) {
+		r_error = "No owner is running and no editor binary was found to start one. Set NEO_ENGINE to the neogodot editor binary.";
+		return ATTEMPT_NO_OWNER;
+	}
+
+	while (true) {
+		const bool recovery = r_restarts.force_recovery || file_exists(recovery_path(p_root));
+		const size_t log_from = log_size(p_root);
+		Child child;
+		if (!spawn_owner(engine, p_root, p_window, recovery, child, r_error)) {
+			return ATTEMPT_NO_OWNER;
+		}
+		// The one just started answers, or another that won the project a moment earlier.
+		while (true) {
+			sleep_ms(50);
+			const bool ended = child.poll();
+			const Endpoint endpoint = read_endpoint(p_root);
+			if (endpoint.valid) {
+				const Attempt attempt = p_try(endpoint);
+				if (attempt != ATTEMPT_NO_OWNER) {
+					return attempt;
+				}
+			}
+			if (ended) {
+				break;
+			}
+			if (now_ms() >= p_deadline_ms) {
+				return ATTEMPT_TIMEOUT;
+			}
+		}
+
+		if (child.exit_code == EXIT_START_NORMALLY && ++r_restarts.normal_due <= 3) {
+			remove_file(recovery_path(p_root));
+			continue;
+		}
+		if (child.exit_code == EXIT_UNAVAILABLE && log_tail(p_root, log_from).find("this project is owned by") != std::string::npos) {
+			// Another owner has the project. It is about to answer, or about to leave.
+			const int64_t now = now_ms();
+			if (r_restarts.refused_since == 0) {
+				r_restarts.refused_since = now;
+			} else if (now - r_restarts.refused_since > REFUSED_WAIT_MS) {
+				r_error = "Another process owns this project and does not answer. End of .godot/neo/owner.log:\n" + log_tail(p_root, log_from);
+				return ATTEMPT_NO_OWNER;
+			}
+			for (int i = 0; i < 20; i++) {
+				sleep_ms(100);
+				const Endpoint endpoint = read_endpoint(p_root);
+				if (endpoint.valid) {
+					const Attempt attempt = p_try(endpoint);
+					if (attempt != ATTEMPT_NO_OWNER) {
+						return attempt;
+					}
+				}
+			}
+			continue;
+		}
+		const Death death = read_death(p_root, child.id());
+		if (!start_another(p_root, r_restarts, death, true, child.crashed, child.exit_code, recovery, log_from)) {
+			r_error = give_up_text(p_root, child.exit_code, recovery, log_from);
+			return ATTEMPT_NO_OWNER;
+		}
+	}
+}
+
+// What a command had written when its owner died, from .godot/neo/ops-<pid>.log.
+static std::string describe_written(const std::string &p_root, long long p_pid, const std::string &p_client, const std::string &p_raw_id) {
+	std::string text;
+	std::vector<std::string> steps;
+	bool ours = false;
+	bool done = false;
+	if (!p_client.empty() && read_file(p_root + "/.godot/neo/ops-" + std::to_string(p_pid) + ".log", text)) {
+		for (const std::string &line : split_lines(text)) {
+			if (line.compare(0, 6, "begin ") == 0) {
+				const size_t client_end = line.find(' ', 6);
+				const size_t method_end = client_end == std::string::npos ? client_end : line.find(' ', client_end + 1);
+				ours = method_end != std::string::npos && line.substr(6, client_end - 6) == p_client && line.substr(method_end + 1) == p_raw_id;
+				if (ours) {
+					steps.clear();
+					done = false;
+				}
+			} else if (ours && line == "end") {
+				done = true;
+			} else if (ours && line.compare(0, 2, "- ") == 0) {
+				steps.push_back(line.substr(2));
+			}
+		}
+	}
+	if (steps.empty()) {
+		return "It had written nothing to the project. Run it again.";
+	}
+	std::string out = done ? "It had written everything it was going to: " : "It was part way through. So far, the last step possibly incomplete: ";
+	const size_t shown = 40;
+	for (size_t i = 0; i < steps.size() && i < shown; i++) {
+		out += (i > 0 ? "; " : "") + steps[i];
+	}
+	if (steps.size() > shown) {
+		out += "; and " + std::to_string(steps.size() - shown) + " more";
+	}
+	return out + ". Run \"neo sync\" for the state of the project.";
+}
+
+static std::string describe_death(const Death &p_death) {
+	if (!p_death.recorded) {
+		return "The engine process that owned this project was stopped or replaced while the command waited.";
+	}
+	std::string text = p_death.crashed ? "The engine process that owned this project crashed (code " + code_text((int)p_death.code) + ")" : std::string("The engine process that owned this project ended unexpectedly");
+	if (!p_death.path.empty()) {
+		text += p_death.files > 1 ? " while it worked on " + p_death.path + " and other files" : " while it worked on " + p_death.path;
+	}
+	return text + ".";
+}
+
+// Commands that leave the project as it is, so that one more time does no harm.
+static bool is_repeatable(const std::string &p_method, const std::string &p_params) {
+	static const char *READS[] = { "sync", "check", "status", "refs", "resource.read", "fs.stat", "class.info", "gym.list", "play.verbs", "project.get", "export.get", "run.list" };
+	for (const char *name : READS) {
+		if (p_method == name) {
+			return true;
+		}
+	}
+	std::string raw;
+	if (p_method == "fmt") {
+		return find_member(p_params, "check", raw) && raw == "true";
+	}
+	if (p_method == "doctor") {
+		return !find_member(p_params, "fix", raw) || raw == "false";
+	}
+	if (p_method == "mv" || p_method == "cp" || p_method == "rm" || p_method == "rename") {
+		return find_member(p_params, "dry_run", raw) && raw == "true";
+	}
+	return false;
+}
+
+// A request that asks for skipped files to be tried again asks for it once.
+static std::string without_retry(std::string p_request) {
+	const size_t key = p_request.find("\"retry\"");
+	if (key != std::string::npos) {
+		size_t at = skip_ws(p_request, key + 7);
+		if (at < p_request.size() && p_request[at] == ':') {
+			at = skip_ws(p_request, at + 1);
+			if (p_request.compare(at, 4, "true") == 0) {
+				p_request.replace(at, 4, "false");
+			}
+		}
+	}
+	return p_request;
+}
+
+// Waits until the owner that announced it has made way for another.
+static void wait_for_successor(const std::string &p_root, long long p_pid, bool p_window) {
+	wait_for_exit(p_pid, 20000);
+	const int64_t deadline = now_ms() + (p_window ? 15000 : 0);
+	while (now_ms() < deadline) {
+		const Endpoint endpoint = read_endpoint(p_root);
+		if (endpoint.valid && endpoint.pid != p_pid) {
+			return;
+		}
+		sleep_ms(100);
+	}
+}
+
+// Sends one request and sees to it that an owner is there to answer it.
+static Attempt perform(const std::string &p_root, const std::string &p_request, bool p_repeatable, bool p_may_start, int64_t p_deadline_ms, Endpoint &r_endpoint, std::string &r_response, std::string &r_error) {
+	Restarts restarts;
+	std::string line = p_request;
+	while (true) {
+		std::string client;
+		const TryOwner send = [&](const Endpoint &p_endpoint) {
+			r_endpoint = p_endpoint;
+			return request(p_endpoint, line, p_deadline_ms, r_response, &client);
+		};
+		Attempt attempt = ATTEMPT_NO_OWNER;
+		const Endpoint endpoint = read_endpoint(p_root);
+		if (endpoint.valid) {
+			attempt = send(endpoint);
+		}
+		if (attempt == ATTEMPT_NO_OWNER) {
+			if (!p_may_start) {
+				return attempt;
+			}
+			attempt = start_owner(p_root, false, restarts, p_deadline_ms, send, r_error);
+		}
+
+		if (attempt == ATTEMPT_OK) {
+			std::string error;
+			std::string raw;
+			if (!find_member(r_response, "error", error) || !find_member(error, "code", raw) || raw != CODE_RESTARTING || ++restarts.replaced > 5) {
+				return attempt;
+			}
+			wait_for_successor(p_root, r_endpoint.pid, error.find("window") != std::string::npos);
+			continue;
+		}
+		if (attempt != ATTEMPT_LOST) {
+			return attempt;
+		}
+
+		wait_for_exit(r_endpoint.pid, 15000);
+		const Death death = read_death(p_root, r_endpoint.pid);
+		// Commands wait until the project is ready, so none has run before that.
+		const bool not_begun = death.recorded && death.phase == "start";
+		const bool again = p_may_start && now_ms() < p_deadline_ms && start_another(p_root, restarts, death, not_begun, death.crashed, (int)death.code, death.recovery, 0);
+		if (again && (p_repeatable || not_begun)) {
+			if (!not_begun) {
+				line = without_retry(line);
+			}
+			continue;
+		}
+		r_error = describe_death(death) + " " + (p_repeatable ? "It was sent again and the same happened. End of .godot/neo/owner.log:\n" + log_tail(p_root) : describe_written(p_root, r_endpoint.pid, client, "1"));
+		return attempt;
+	}
+}
+
+/* neo open */
+
+// Opens the editor window, taking over from a headless owner, and returns once
+// the project is loaded in it.
+static int open_window(const std::string &p_root, bool p_recovery, int64_t p_deadline_ms) {
+	static const char *STATUS = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"status\",\"params\":{}}";
+	std::string status;
+	const auto ask = [&](const Endpoint &p_endpoint) {
+		std::string response;
+		const int64_t soon = now_ms() + 5000;
+		const Attempt attempt = request(p_endpoint, STATUS, soon < p_deadline_ms ? soon : p_deadline_ms, response);
+		return attempt == ATTEMPT_OK && find_member(response, "result", status);
+	};
+	const auto is = [&](const char *p_key) {
+		std::string raw;
+		return find_member(status, p_key, raw) && raw == "true";
+	};
+	const auto report = [&](bool p_started) {
+		std::string raw;
+		std::string pid;
+		find_member(status, "pid", pid);
+		printf("{\"open\":true,\"started\":%s,\"pid\":%s,\"recovery_mode\":%s,\"status\":%s}\n", p_started ? "true" : "false", pid.c_str(), find_member(status, "recovery", raw) ? "true" : "false", status.c_str());
+		return EXIT_OK;
+	};
+
+	// A headless owner hands the project over once it is idle.
+	while (true) {
+		const Endpoint endpoint = read_endpoint(p_root);
+		if (!endpoint.valid || !ask(endpoint)) {
+			break;
+		}
+		if (endpoint.mode == "gui") {
+			return report(false);
+		}
+		if (is("ready") && !is("scanning") && !is("importing") && !is("busy")) {
+			break;
+		}
+		if (now_ms() >= p_deadline_ms) {
+			return emit_error(EXIT_TIMEOUT, "The headless owner of this project is still busy, so the window was not opened. \"neo status\" shows what it is doing.");
+		}
+		sleep_ms(300);
+	}
+
+	Restarts restarts;
+	restarts.force_recovery = p_recovery;
+	std::string error;
+	int64_t ready_since = 0;
+	long long ready_pid = 0;
+	const TryOwner settled = [&](const Endpoint &p_endpoint) {
+		if (p_endpoint.mode != "gui" || !ask(p_endpoint) || !is("ready")) {
+			return ATTEMPT_NO_OWNER;
+		}
+		// The window opens the scenes of the last session after the project is ready.
+		if (ready_pid != p_endpoint.pid) {
+			ready_pid = p_endpoint.pid;
+			ready_since = now_ms();
+		}
+		return now_ms() - ready_since >= 2500 ? ATTEMPT_OK : ATTEMPT_NO_OWNER;
+	};
+	const Attempt attempt = start_owner(p_root, true, restarts, p_deadline_ms, settled, error);
+	if (attempt == ATTEMPT_OK) {
+		return report(true);
+	}
+	if (attempt == ATTEMPT_TIMEOUT) {
+		return emit_error(EXIT_TIMEOUT, "The editor window was started and is not ready yet. \"neo status\" shows what it is doing.");
+	}
+	return emit_error(EXIT_UNAVAILABLE, error);
+}
+
 /* MCP bridge */
 
 // "neo mcp" joins an MCP client's standard input and output to the owner. The
 // owner speaks the protocol itself. This side carries lines, starts an owner
-// when none runs, and connects again when the owner is replaced, as happens
-// when an editor window takes over from a headless owner.
+// when none runs, and connects again when the owner dies or is replaced, as
+// happens when an editor window takes over from a headless owner. Requests that
+// were waiting then are sent again when that is safe.
 
 struct Lock {
 #ifdef _WIN32
@@ -891,6 +1518,14 @@ struct Lock {
 #endif
 };
 
+// A request sent and not yet answered.
+struct Outstanding {
+	std::string id;
+	std::string line;
+	bool repeatable = false;
+	bool postponed = false; // The owner said it did not start it.
+};
+
 struct Bridge {
 	std::string root;
 	bool no_start = false;
@@ -899,11 +1534,17 @@ struct Bridge {
 	// handshake is the one piece of state those revisions keep per connection.
 	bool legacy = false;
 
+	Lock connecting; // Held while a connection is made. Taken before the other.
+	Restarts restarts; // Guarded by it.
+
 	Lock lock; // Guards the members below and standard output.
 	Connection connection;
 	bool connected = false;
+	bool window_next = false; // The owner makes way for an editor window.
+	long long pid = 0;
+	std::string client;
 	uint64_t generation = 0;
-	std::vector<std::string> outstanding; // Ids of requests sent and not yet answered.
+	std::vector<Outstanding> outstanding;
 };
 
 struct ReaderArgs {
@@ -923,6 +1564,36 @@ static std::string error_line(const std::string &p_raw_id, const std::string &p_
 	return "{\"jsonrpc\":\"2.0\",\"id\":" + p_raw_id + ",\"error\":{\"code\":-32000,\"message\":" + json_escape(p_message) + "}}";
 }
 
+static bool is_repeatable_line(const std::string &p_line, const std::string &p_method) {
+	if (p_method != "tools/call") {
+		return true; // initialize, tools/list and the like.
+	}
+	static const char *TOOLS[][2] = {
+		{ "neo_sync", "sync" }, { "neo_check", "check" }, { "neo_status", "status" }, { "neo_refs", "refs" },
+		{ "neo_read_resource", "resource.read" }, { "neo_stat", "fs.stat" }, { "neo_class_info", "class.info" },
+		{ "neo_gym_list", "gym.list" }, { "neo_play_verbs", "play.verbs" }, { "neo_run_list", "run.list" },
+		{ "neo_format", "fmt" }, { "neo_doctor", "doctor" }, { "neo_move", "mv" }, { "neo_copy", "cp" },
+		{ "neo_remove", "rm" }, { "neo_rename", "rename" }
+	};
+	std::string params;
+	std::string name;
+	if (!find_member(p_line, "params", params) || !find_member(params, "name", name)) {
+		return false;
+	}
+	std::string arguments = "{}";
+	find_member(params, "arguments", arguments);
+	name = unquote(name);
+	for (const char *const *tool : TOOLS) {
+		if (name == tool[0]) {
+			return is_repeatable(tool[1], arguments);
+		}
+	}
+	return false;
+}
+
+static bool ensure_connected(Bridge &p_bridge, std::string &r_error);
+static void resend_outstanding(Bridge &p_bridge, const std::vector<Outstanding> &p_left, long long p_pid, const std::string &p_client, bool p_window_next);
+
 static void reader_main(ReaderArgs *p_args) {
 	Bridge *bridge = p_args->bridge;
 	Connection reading;
@@ -939,33 +1610,52 @@ static void reader_main(ReaderArgs *p_args) {
 		}
 		std::string raw;
 		const bool is_response = !find_member(line, "method", raw) && find_member(line, "id", raw);
+		std::string error;
+		std::string code;
+		const bool postponed = is_response && find_member(line, "error", error) && find_member(error, "code", code) && code == CODE_RESTARTING;
 		bridge->lock.lock();
 		if (is_response) {
 			for (size_t i = 0; i < bridge->outstanding.size(); i++) {
-				if (bridge->outstanding[i] == raw) {
-					bridge->outstanding.erase(bridge->outstanding.begin() + i);
+				if (bridge->outstanding[i].id == raw) {
+					if (postponed) {
+						bridge->outstanding[i].postponed = true;
+					} else {
+						bridge->outstanding.erase(bridge->outstanding.begin() + i);
+					}
 					break;
 				}
 			}
 		}
-		write_client(line);
+		if (postponed) {
+			bridge->window_next = error.find("window") != std::string::npos;
+		} else {
+			write_client(line);
+		}
 		bridge->lock.unlock();
 	}
 
-	// The owner went away. Every request it had not answered gets an answer
-	// here, so the client does not wait for ever.
+	// The owner went away. Every request it had not answered is sent to the next
+	// one or gets an answer here, so the client does not wait for ever.
 	reading.socket = INVALID_SOCKET; // The bridge's connection closes the socket.
+	std::vector<Outstanding> left;
+	long long pid = 0;
+	std::string client;
+	bool window_next = false;
 	bridge->lock.lock();
 	if (bridge->generation == p_args->generation) {
 		bridge->connection.close();
 		bridge->connected = false;
-		for (const std::string &id : bridge->outstanding) {
-			write_client(error_line(id, "The engine process that owns this project stopped or was replaced while this request was running. Send the request again."));
-		}
-		bridge->outstanding.clear();
+		left.swap(bridge->outstanding);
+		pid = bridge->pid;
+		client = bridge->client;
+		window_next = bridge->window_next;
+		bridge->window_next = false;
 	}
 	bridge->lock.unlock();
 	delete p_args;
+	if (!left.empty()) {
+		resend_outstanding(*bridge, left, pid, client, window_next);
+	}
 }
 
 #ifdef _WIN32
@@ -981,8 +1671,8 @@ static void *reader_entry(void *p_args) {
 #endif
 
 // Opens an MCP connection to the owner at p_endpoint.
-static Attempt open_mcp(const Endpoint &p_endpoint, bool p_legacy, Connection &r_connection, int64_t p_deadline_ms) {
-	if (!connect_loopback(r_connection, p_endpoint.port)) {
+static Attempt open_mcp(const Endpoint &p_endpoint, bool p_legacy, Connection &r_connection, int64_t p_deadline_ms, std::string &r_client) {
+	if (!process_alive(p_endpoint.pid) || !connect_loopback(r_connection, p_endpoint.port)) {
 		return ATTEMPT_NO_OWNER;
 	}
 	const std::string hello = "{\"neo\":1,\"token\":" + json_escape(p_endpoint.token) + ",\"mcp\":true,\"legacy\":" + (p_legacy ? "true" : "false") + "}\n";
@@ -998,10 +1688,12 @@ static Attempt open_mcp(const Endpoint &p_endpoint, bool p_legacy, Connection &r
 	if (read == READ_CLOSED || !find_member(line, "ok", ok) || ok != "true") {
 		return ATTEMPT_NO_OWNER;
 	}
+	find_member(line, "client", r_client);
 	return ATTEMPT_OK;
 }
 
-static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
+// Caller holds "connecting".
+static bool connect_bridge(Bridge &p_bridge, std::string &r_error) {
 	p_bridge.lock.lock();
 	const bool already = p_bridge.connected;
 	p_bridge.lock.unlock();
@@ -1011,41 +1703,23 @@ static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
 
 	const int64_t deadline = now_ms() + 120000;
 	Connection connection;
-	Endpoint endpoint = read_endpoint(p_bridge.root);
-	Attempt attempt = endpoint.valid ? open_mcp(endpoint, p_bridge.legacy, connection, deadline) : ATTEMPT_NO_OWNER;
-
+	std::string client;
+	long long pid = 0;
+	const TryOwner join = [&](const Endpoint &p_endpoint) {
+		pid = p_endpoint.pid;
+		return open_mcp(p_endpoint, p_bridge.legacy, connection, deadline, client);
+	};
+	const Endpoint endpoint = read_endpoint(p_bridge.root);
+	Attempt attempt = endpoint.valid ? join(endpoint) : ATTEMPT_NO_OWNER;
 	if (attempt == ATTEMPT_NO_OWNER) {
 		if (p_bridge.no_start) {
 			r_error = "No engine process owns this project and --no-start was given.";
 			return false;
 		}
-		const std::string engine = find_engine();
-		if (engine.empty() || !file_exists(engine)) {
-			r_error = "No engine process owns this project and no editor binary was found to start one. Set NEO_ENGINE to the neogodot editor binary.";
+		attempt = start_owner(p_bridge.root, false, p_bridge.restarts, deadline, join, r_error);
+		if (attempt == ATTEMPT_NO_OWNER) {
+			p_bridge.restarts = Restarts(); // The next request starts over.
 			return false;
-		}
-		Child child;
-		if (!spawn_owner(engine, p_bridge.root, child, r_error)) {
-			return false;
-		}
-		int64_t child_gone_at = 0;
-		while (attempt == ATTEMPT_NO_OWNER) {
-			sleep_ms(50);
-			endpoint = read_endpoint(p_bridge.root);
-			if (endpoint.valid) {
-				attempt = open_mcp(endpoint, p_bridge.legacy, connection, deadline);
-			}
-			if (attempt == ATTEMPT_NO_OWNER && child.poll()) {
-				if (child_gone_at == 0) {
-					child_gone_at = now_ms();
-				} else if (now_ms() - child_gone_at > 15000) {
-					r_error = "The engine process ended with code " + std::to_string(child.exit_code) + " and no other owner answered. End of .godot/neo/owner.log:\n" + log_tail(p_bridge.root);
-					return false;
-				}
-			}
-			if (attempt == ATTEMPT_NO_OWNER && now_ms() >= deadline) {
-				attempt = ATTEMPT_TIMEOUT;
-			}
 		}
 	}
 	if (attempt != ATTEMPT_OK) {
@@ -1063,6 +1737,8 @@ static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
 	p_bridge.connection.buffer.clear();
 	connection.socket = INVALID_SOCKET;
 	p_bridge.connected = true;
+	p_bridge.pid = pid;
+	p_bridge.client = client;
 	args->generation = ++p_bridge.generation;
 	p_bridge.lock.unlock();
 
@@ -1078,6 +1754,78 @@ static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
 	}
 #endif
 	return true;
+}
+
+static bool ensure_connected(Bridge &p_bridge, std::string &r_error) {
+	p_bridge.connecting.lock();
+	const bool connected = connect_bridge(p_bridge, r_error);
+	p_bridge.connecting.unlock();
+	return connected;
+}
+
+// Sends one request over the open connection. False when there is none.
+static bool send_request(Bridge &p_bridge, const Outstanding &p_request, bool p_expects_answer) {
+	p_bridge.lock.lock();
+	bool sent = p_bridge.connected;
+	if (sent) {
+		if (p_expects_answer) {
+			p_bridge.outstanding.push_back(p_request);
+		}
+		sent = send_all(p_bridge.connection, p_request.line + "\n");
+		if (!sent && p_expects_answer) {
+			p_bridge.outstanding.pop_back();
+		}
+	}
+	p_bridge.lock.unlock();
+	return sent;
+}
+
+static void resend_outstanding(Bridge &p_bridge, const std::vector<Outstanding> &p_left, long long p_pid, const std::string &p_client, bool p_window_next) {
+	p_bridge.connecting.lock();
+	bool all_postponed = true;
+	for (const Outstanding &item : p_left) {
+		all_postponed = all_postponed && item.postponed;
+	}
+	Death death;
+	bool again = true;
+	if (all_postponed) {
+		wait_for_successor(p_bridge.root, p_pid, p_window_next);
+	} else {
+		wait_for_exit(p_pid, 15000);
+		death = read_death(p_bridge.root, p_pid);
+		again = start_another(p_bridge.root, p_bridge.restarts, death, death.recorded && death.phase == "start", death.crashed, (int)death.code, death.recovery, 0);
+	}
+	const bool not_begun = death.recorded && death.phase == "start";
+
+	std::string error;
+	for (const Outstanding &item : p_left) {
+		std::string answer;
+		if (item.postponed || (again && (item.repeatable || not_begun))) {
+			Outstanding next = item;
+			next.postponed = false;
+			if (!item.postponed && !not_begun) {
+				next.line = without_retry(next.line);
+			}
+			if (!connect_bridge(p_bridge, error)) {
+				answer = error;
+			} else if (!send_request(p_bridge, next, true)) {
+				answer = "The engine process that owns this project went away twice. Send the request again.";
+			}
+		} else if (item.repeatable) {
+			answer = describe_death(death) + " It was sent again and the same happened. End of .godot/neo/owner.log:\n" + log_tail(p_bridge.root);
+		} else {
+			answer = describe_death(death) + " " + describe_written(p_bridge.root, p_pid, p_client, item.id);
+		}
+		if (!answer.empty()) {
+			p_bridge.lock.lock();
+			write_client(error_line(item.id, answer));
+			p_bridge.lock.unlock();
+		}
+	}
+	if (!again) {
+		p_bridge.restarts = Restarts();
+	}
+	p_bridge.connecting.unlock();
 }
 
 static bool read_stdin_line(std::string &r_line) {
@@ -1104,7 +1852,8 @@ static int run_mcp(const std::string &p_root, bool p_no_start) {
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
-	Bridge bridge;
+	// Never freed: the reader thread uses it for as long as the process lives.
+	Bridge &bridge = *new Bridge;
 	bridge.root = p_root;
 	bridge.no_start = p_no_start;
 
@@ -1121,33 +1870,463 @@ static int run_mcp(const std::string &p_root, bool p_no_start) {
 			bridge.legacy = true;
 		}
 
-		std::string error;
-		if (!ensure_connected(bridge, error)) {
-			if (is_request) {
-				bridge.lock.lock();
-				write_client(error_line(id, error));
-				bridge.lock.unlock();
+		Outstanding request;
+		request.id = id;
+		request.line = line;
+		request.repeatable = is_request && is_repeatable_line(line, unquote(method));
+		std::string error = "The engine process that owns this project went away. Send the request again.";
+		bool sent = false;
+		for (int i = 0; i < 3 && !sent; i++) {
+			if (!ensure_connected(bridge, error)) {
+				break;
 			}
-			continue;
-		}
-
-		bridge.lock.lock();
-		bool sent = bridge.connected;
-		if (sent) {
-			if (is_request) {
-				bridge.outstanding.push_back(id);
-			}
-			sent = send_all(bridge.connection, line + "\n");
-			if (!sent && is_request) {
-				bridge.outstanding.pop_back();
-			}
+			sent = send_request(bridge, request, is_request);
 		}
 		if (!sent && is_request) {
-			write_client(error_line(id, "The engine process that owns this project went away. Send the request again."));
+			bridge.lock.lock();
+			write_client(error_line(id, error));
+			bridge.lock.unlock();
 		}
-		bridge.lock.unlock();
 	}
-	// The client closed its end. The owner stays up for other clients.
+	// The client closed its end. The owner stays up for other clients. The lock is
+	// kept, so the reader thread writes nothing while the process exits.
+	bridge.lock.lock();
+	return EXIT_OK;
+}
+
+/* Stage 4: run, gym and test take options of their own */
+
+static bool is_integer_text(const std::string &p_text) {
+	if (p_text.empty()) {
+		return false;
+	}
+	for (size_t i = 0; i < p_text.size(); i++) {
+		if (!(isdigit((unsigned char)p_text[i]) || (i == 0 && p_text[i] == '-' && p_text.size() > 1))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool is_number_text(const std::string &p_text) {
+	if (p_text.empty()) {
+		return false;
+	}
+	char *end = nullptr;
+	strtod(p_text.c_str(), &end);
+	return end && *end == 0;
+}
+
+// A request is one line. JSON has no raw line breaks inside strings, so any there
+// are stand between values.
+static std::string one_line(std::string p_json) {
+	for (char &c : p_json) {
+		if (c == '\n' || c == '\r') {
+			c = ' ';
+		}
+	}
+	return p_json;
+}
+
+// A JSON array given on the command line or as @file.
+static bool read_json_array(const std::string &p_given, std::string &r_json, std::string &r_error) {
+	std::string text = p_given;
+	if (!p_given.empty() && p_given[0] == '@') {
+		if (!read_file(absolute_path(p_given.substr(1)), text)) {
+			r_error = "Could not read " + p_given.substr(1) + ".";
+			return false;
+		}
+	}
+	const size_t start = skip_ws(text, 0);
+	if (start >= text.size() || text[start] != '[' || skip_value(text, start) == std::string::npos) {
+		r_error = "The input events must be one JSON array, for example '[{\"at\":10,\"tap\":\"jump\"}]', or @file.";
+		return false;
+	}
+	r_json = one_line(text.substr(start, skip_value(text, start) - start));
+	return true;
+}
+
+// A JSON object or array given on the command line or as @file.
+static bool read_json_value(const std::string &p_given, std::string &r_json, std::string &r_error) {
+	std::string text = p_given;
+	if (!p_given.empty() && p_given[0] == '@') {
+		if (!read_file(absolute_path(p_given.substr(1)), text)) {
+			r_error = "Could not read " + p_given.substr(1) + ".";
+			return false;
+		}
+	}
+	const size_t start = skip_ws(text, 0);
+	if (start >= text.size() || (text[start] != '{' && text[start] != '[') || skip_value(text, start) == std::string::npos) {
+		r_error = "This must be a JSON object or array, or @file.";
+		return false;
+	}
+	r_json = one_line(text.substr(start, skip_value(text, start) - start));
+	return true;
+}
+
+static bool looks_like_path(const std::string &p_text) {
+	if (p_text.find('/') != std::string::npos || p_text.find('\\') != std::string::npos) {
+		return true;
+	}
+	for (const char *extension : { ".tscn", ".scn", ".gd", ".tres", ".res" }) {
+		const size_t length = strlen(extension);
+		if (p_text.size() > length && p_text.compare(p_text.size() - length, length, extension) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Fills r_method and r_params (a JSON object without its closing brace).
+// Returns EXIT_OK, or the exit code after printing what is wrong.
+static int parse_stage4(const std::vector<std::string> &p_words, const std::string &p_root, std::string &r_method, std::string &r_params, bool &r_may_start, int64_t &r_wait_seconds) {
+	std::vector<std::string> words(p_words.begin() + 1, p_words.end());
+	const std::string command = p_words[0];
+	r_params = "{";
+	r_wait_seconds = 0;
+	auto add = [&r_params](const std::string &p_name, const std::string &p_raw) {
+		if (r_params.size() > 1) {
+			r_params += ",";
+		}
+		r_params += json_escape(p_name) + ":" + p_raw;
+	};
+	std::string client = get_env("NEO_CLIENT");
+
+	if (command == "test") {
+		std::string paths;
+		double timeout = 300.0;
+		for (size_t i = 0; i < words.size(); i++) {
+			const std::string &word = words[i];
+			const bool takes_value = word == "--case" || word == "--timeout" || word == "--case-timeout";
+			if (takes_value && i + 1 >= words.size()) {
+				return emit_error(EXIT_USAGE, word + " needs a value.");
+			}
+			if (word == "--fresh") {
+				add("fresh", "true");
+			} else if (word == "--render") {
+				add("render", "true");
+			} else if (word == "--case") {
+				add("case", json_escape(words[++i]));
+			} else if (word == "--timeout" || word == "--case-timeout") {
+				const std::string &value = words[++i];
+				if (!is_number_text(value)) {
+					return emit_error(EXIT_USAGE, word + " needs a number of seconds.");
+				}
+				add(word == "--timeout" ? "timeout" : "case_timeout", value);
+				if (word == "--timeout") {
+					timeout = atof(value.c_str());
+				}
+			} else if (word.rfind("--", 0) == 0) {
+				return emit_error(EXIT_USAGE, "Unknown option " + word + ". Usage: neo test [path ...] [--case NAME] [--fresh] [--render] [--timeout S] [--case-timeout S]");
+			} else {
+				paths += (paths.empty() ? "" : ",") + json_escape(to_res_path(word, p_root));
+			}
+		}
+		if (!paths.empty()) {
+			add("paths", "[" + paths + "]");
+		}
+		r_method = "test";
+		r_wait_seconds = (int64_t)timeout + 30;
+		return EXIT_OK;
+	}
+
+	if (command == "play") {
+		if (words.size() == 1 && words[0] == "verbs") {
+			r_method = "play.verbs";
+			return EXIT_OK;
+		}
+		std::vector<std::string> positional;
+		double timeout = 60.0;
+		for (size_t i = 0; i < words.size(); i++) {
+			if (words[i] == "--force") {
+				add("force", "true");
+			} else if ((words[i] == "--as" || words[i] == "--timeout") && i + 1 < words.size()) {
+				if (words[i] == "--as") {
+					client = words[++i];
+				} else if (is_number_text(words[i + 1])) {
+					timeout = atof(words[++i].c_str());
+					add("timeout", words[i]);
+				} else {
+					return emit_error(EXIT_USAGE, "--timeout needs a number of seconds.");
+				}
+			} else {
+				positional.push_back(words[i]);
+			}
+		}
+		if (positional.size() < 3 || positional.size() > 4 || positional[0] != "call") {
+			return emit_error(EXIT_USAGE, "Usage: neo play verbs, or neo play call <run id> <verb> ['{\"argument\": value}'] [--timeout S] [--force]");
+		}
+		add("id", json_escape(positional[1]));
+		add("verb", json_escape(positional[2]));
+		if (positional.size() == 4) {
+			std::string arguments;
+			std::string error;
+			if (!read_json_value(positional[3], arguments, error)) {
+				return emit_error(EXIT_USAGE, "The arguments of a verb: " + error);
+			}
+			add("args", arguments);
+		}
+		if (!client.empty()) {
+			add("client", json_escape(client));
+		}
+		r_method = "run.play";
+		r_may_start = false;
+		r_wait_seconds = (int64_t)timeout + 10;
+		return EXIT_OK;
+	}
+
+	if (command == "diff") {
+		std::vector<std::string> positional;
+		for (size_t i = 0; i < words.size(); i++) {
+			const std::string word = words[i];
+			if (word == "--tolerance" || word == "--share" || word == "--out") {
+				if (i + 1 >= words.size() || (word != "--out" && !is_number_text(words[i + 1]))) {
+					return emit_error(EXIT_USAGE, word + (word == "--out" ? " needs a folder." : " needs a number."));
+				}
+				const std::string &value = words[++i];
+				add(word.substr(2), word == "--out" ? json_escape(absolute_path(value)) : value);
+			} else if (word.rfind("--", 0) == 0) {
+				return emit_error(EXIT_USAGE, "Unknown option " + word + " for \"neo diff\".");
+			} else {
+				positional.push_back(word);
+			}
+		}
+		if (positional.size() != 2) {
+			return emit_error(EXIT_USAGE, "Usage: neo diff <run|folder> <run|folder> [--tolerance N] [--share F] [--out DIR]");
+		}
+		for (int i = 0; i < 2; i++) {
+			// A run's id is r<number>-<four hex digits>.
+			const std::string &given = positional[i];
+			const size_t dash = given.find('-');
+			const bool is_run = given.size() > 3 && given[0] == 'r' && dash != std::string::npos && dash > 1 && is_integer_text(given.substr(1, dash - 1)) && given.size() == dash + 5;
+			add(i == 0 ? "a" : "b", json_escape(is_run || given.rfind("res://", 0) == 0 ? given : absolute_path(given)));
+		}
+		r_method = "diff";
+		r_wait_seconds = 300;
+		return EXIT_OK;
+	}
+
+	if (command == "gym") {
+		if (words.size() == 1 && words[0] == "list") {
+			r_method = "gym.list";
+			return EXIT_OK;
+		}
+		if (words.size() < 2 || words[0] != "run") {
+			return emit_error(EXIT_USAGE, "Usage: neo gym list, or neo gym run <id> [options]. Run \"neo --help\" for the options.");
+		}
+		words.erase(words.begin()); // "gym run x" is "run x".
+	} else if (!words.empty()) {
+		const std::string sub = words[0];
+		const bool about_one = sub == "status" || sub == "wait" || sub == "stop" || sub == "restart" || sub == "capture" || sub == "eval" || sub == "input";
+		if (sub == "list" || about_one) {
+			r_may_start = false; // A run lives in its owner: without one there are none.
+			std::vector<std::string> positional;
+			bool force = false;
+			bool all = false;
+			for (size_t i = 1; i < words.size(); i++) {
+				if (words[i] == "--force") {
+					force = true;
+				} else if (words[i] == "--all") {
+					all = true;
+				} else if (words[i] == "--as" && i + 1 < words.size()) {
+					client = words[++i];
+				} else if (words[i].rfind("--", 0) == 0 && sub != "eval") {
+					return emit_error(EXIT_USAGE, "Unknown option " + words[i] + " for \"neo run " + sub + "\".");
+				} else {
+					positional.push_back(words[i]);
+				}
+			}
+			r_method = "run." + sub;
+			if (sub == "list") {
+				if (all) {
+					add("all", "true");
+				}
+				return EXIT_OK;
+			}
+			const size_t wanted = (sub == "eval" || sub == "input") ? 2 : 1;
+			if (positional.size() < wanted || positional.size() > (sub == "capture" ? 2 : wanted)) {
+				return emit_error(EXIT_USAGE, "Usage: neo run " + sub + " <id>" + (sub == "eval" ? " <expression>" : sub == "input" ? " <JSON|@file>" : sub == "capture" ? " [name]" : ""));
+			}
+			add("id", json_escape(positional[0]));
+			if (sub == "eval") {
+				add("expression", json_escape(positional[1]));
+			} else if (sub == "input") {
+				std::string events;
+				std::string error;
+				if (!read_json_array(positional[1], events, error)) {
+					return emit_error(EXIT_USAGE, error);
+				}
+				add("events", events);
+			} else if (sub == "capture" && positional.size() == 2) {
+				add("name", json_escape(positional[1]));
+			}
+			if (force) {
+				add("force", "true");
+			}
+			if (!client.empty()) {
+				add("client", json_escape(client));
+			}
+			if (sub == "wait") {
+				r_wait_seconds = 3600;
+			}
+			return EXIT_OK;
+		}
+	}
+
+	// neo run <target> [options] [-- game arguments]
+	std::string target;
+	std::string set;
+	std::string report;
+	std::string expect;
+	std::string game_args;
+	std::string checkpoints;
+	bool has_game_args = false;
+	bool detach = false;
+	double timeout = 120.0;
+	for (size_t i = 0; i < words.size(); i++) {
+		const std::string word = words[i];
+		if (word == "--") {
+			has_game_args = true;
+			for (size_t j = i + 1; j < words.size(); j++) {
+				game_args += (game_args.empty() ? "" : ",") + json_escape(words[j]);
+			}
+			break;
+		}
+		const bool is_pair = word == "--set" || word == "--report" || word == "--expect";
+		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every";
+		const bool is_number = word == "--seconds" || word == "--timeout";
+		const bool is_text = word == "--until" || word == "--start-when" || word == "--resolution" || word == "--as" || word == "--capture" || word == "--input" ||
+				word == "--film" || word == "--film-while" || word == "--label" || word == "--crop" || word == "--film-size" || word == "--draw" || word == "--play" || word == "--record" || word == "--checkpoint";
+		if ((is_pair || is_integer || is_number || is_text) && i + 1 >= words.size()) {
+			return emit_error(EXIT_USAGE, word + " needs a value.");
+		}
+		if (is_pair) {
+			const std::string &pair = words[++i];
+			const size_t equals = pair.find('=');
+			if (equals == std::string::npos || equals == 0) {
+				return emit_error(EXIT_USAGE, word + " needs name=value, and got \"" + pair + "\".");
+			}
+			std::string &list = word == "--set" ? set : (word == "--report" ? report : expect);
+			list += (list.empty() ? "" : ",") + json_escape(pair.substr(0, equals)) + ":" + json_escape(pair.substr(equals + 1));
+		} else if (is_integer) {
+			const std::string &value = words[++i];
+			if (!is_integer_text(value)) {
+				return emit_error(EXIT_USAGE, word + " needs a whole number.");
+			}
+			add(word == "--capture-every" ? "capture_every" : (word == "--checkpoint-every" ? "checkpoint_every" : word.substr(2)), value);
+		} else if (is_number) {
+			const std::string &value = words[++i];
+			if (!is_number_text(value)) {
+				return emit_error(EXIT_USAGE, word + " needs a number of seconds.");
+			}
+			add(word.substr(2), value);
+			if (word == "--timeout") {
+				timeout = atof(value.c_str());
+			}
+		} else if (word == "--until") {
+			add("until", json_escape(words[++i]));
+		} else if (word == "--start-when") {
+			add("start_when", json_escape(words[++i]));
+		} else if (word == "--resolution") {
+			add("resolution", json_escape(words[++i]));
+		} else if (word == "--as") {
+			client = words[++i];
+		} else if (word == "--capture") {
+			std::string list;
+			std::string item;
+			const std::string given = words[++i] + ",";
+			for (const char c : given) {
+				if (c != ',') {
+					item += c;
+					continue;
+				}
+				if (!is_integer_text(item)) {
+					return emit_error(EXIT_USAGE, "--capture needs tick numbers separated by commas, for example 30,60.");
+				}
+				list += (list.empty() ? "" : ",") + item;
+				item.clear();
+			}
+			add("capture", "[" + list + "]");
+		} else if (word == "--input") {
+			std::string events;
+			std::string error;
+			const std::string &given = words[++i];
+			if (read_json_value(given, events, error) && events[0] == '{') {
+				add("replay", events); // The owner says so if it is no recording.
+			} else if (read_json_array(given, events, error)) {
+				add("input", events);
+			} else {
+				return emit_error(EXIT_USAGE, error);
+			}
+		} else if (word == "--film") {
+			add("film", json_escape(words[++i]));
+		} else if (word == "--film-while") {
+			add("film_while", json_escape(words[++i]));
+		} else if (word == "--label") {
+			add("film_label", json_escape(words[++i]));
+		} else if (word == "--crop") {
+			add("film_crop", json_escape(words[++i]));
+		} else if (word == "--film-size") {
+			const std::string &value = words[++i];
+			add("film_size", is_integer_text(value) ? value : json_escape(value));
+		} else if (word == "--video") {
+			add("video", "true");
+		} else if (word == "--draw") {
+			const std::string &value = words[++i];
+			if (value != "filmed" && value != "all") {
+				return emit_error(EXIT_USAGE, "--draw takes \"all\" or \"filmed\".");
+			}
+			add("draw", json_escape(value));
+		} else if (word == "--play") {
+			add("play", json_escape(to_res_path(words[++i], p_root)));
+		} else if (word == "--record") {
+			add("record", json_escape(absolute_path(words[++i])));
+		} else if (word == "--checkpoint") {
+			checkpoints += (checkpoints.empty() ? "" : ",") + json_escape(words[++i]);
+		} else if (word == "--no-capture-end") {
+			add("capture_end", "false");
+		} else if (word == "--show") {
+			add("show", "true");
+		} else if (word == "--real-user-dir") {
+			add("real_user_dir", "true");
+		} else if (word == "--realtime" || word == "--fast") {
+			add("realtime", word == "--realtime" ? "true" : "false");
+		} else if (word == "--detach") {
+			add("detach", "true");
+			detach = true;
+		} else if (word.rfind("--", 0) == 0) {
+			return emit_error(EXIT_USAGE, "Unknown option " + word + " for \"neo run\". Run \"neo --help\".");
+		} else if (target.empty()) {
+			target = word;
+		} else {
+			return emit_error(EXIT_USAGE, "\"neo run\" takes one target, and got \"" + target + "\" and \"" + word + "\". Arguments for the game go after \"--\".");
+		}
+	}
+	if (target.empty()) {
+		return emit_error(EXIT_USAGE, "Usage: neo run <scene|script|gym> [options] [-- game arguments]. Run \"neo --help\" for the options.");
+	}
+	add("target", json_escape(looks_like_path(target) ? to_res_path(target, p_root) : target));
+	if (!set.empty()) {
+		add("set", "{" + set + "}");
+	}
+	if (!report.empty()) {
+		add("report", "{" + report + "}");
+	}
+	if (!expect.empty()) {
+		add("expect", "{" + expect + "}");
+	}
+	if (!checkpoints.empty()) {
+		add("checkpoints", "[" + checkpoints + "]");
+	}
+	if (has_game_args) {
+		add("args", "[" + game_args + "]");
+	}
+	if (!client.empty()) {
+		add("client", json_escape(client));
+	}
+	r_method = "run";
+	// A run may wait in the queue before it starts.
+	r_wait_seconds = detach ? 0 : (int64_t)timeout + 600;
 	return EXIT_OK;
 }
 
@@ -1157,9 +2336,13 @@ static int run(const std::vector<std::string> &p_args) {
 	bool no_start = false;
 	std::vector<std::string> words;
 
+	bool game_args = false; // After "--" everything belongs to the game.
 	for (size_t i = 0; i < p_args.size(); i++) {
 		const std::string &arg = p_args[i];
-		if (arg == "--help" || arg == "-h") {
+		if (game_args || arg == "--") {
+			game_args = true;
+			words.push_back(arg);
+		} else if (arg == "--help" || arg == "-h") {
 			fputs(USAGE, stdout);
 			return EXIT_OK;
 		} else if (arg == "--project" || arg == "--timeout-ms") {
@@ -1207,8 +2390,21 @@ static int run(const std::vector<std::string> &p_args) {
 	bool dry_run = false;
 	bool fix = false;
 	bool permanent = false;
+	bool retry = false;
+	bool recovery = false;
 	std::string since;
-	for (size_t i = 1; i < words.size(); i++) {
+	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "diff";
+	std::string stage4_method;
+	std::string stage4_params;
+	bool stage4_may_start = true;
+	int64_t stage4_wait_seconds = 0;
+	if (stage4) {
+		const int parsed = parse_stage4(words, root, stage4_method, stage4_params, stage4_may_start, stage4_wait_seconds);
+		if (parsed != EXIT_OK) {
+			return parsed;
+		}
+	}
+	for (size_t i = 1; !stage4 && i < words.size(); i++) {
 		const std::string &word = words[i];
 		if (word == "--full") {
 			full = true;
@@ -1222,6 +2418,10 @@ static int run(const std::vector<std::string> &p_args) {
 			dry_run = true;
 		} else if (word == "--fix") {
 			fix = true;
+		} else if (word == "--retry") {
+			retry = true;
+		} else if (word == "--recovery") {
+			recovery = true;
 		} else if (word == "--permanent") {
 			permanent = true;
 		} else if (word == "--warnings") {
@@ -1251,7 +2451,20 @@ static int run(const std::vector<std::string> &p_args) {
 		params += json_escape(p_name) + ":" + p_raw;
 	};
 
-	if (command == "sync" || command == "check") {
+	if (stage4) {
+		method = stage4_method;
+		params = stage4_params;
+		long_running = true;
+		may_start = may_start && stage4_may_start;
+		if (timeout_ms > 0) {
+			// The owner answers with what it has when the caller's time is up.
+			if (method == "run" || method == "run.wait") {
+				add_param("wait_ms", std::to_string(timeout_ms));
+			}
+		} else if (stage4_wait_seconds > 0) {
+			timeout_ms = stage4_wait_seconds * 1000 > LONG_TIMEOUT_MS ? stage4_wait_seconds * 1000 : LONG_TIMEOUT_MS;
+		}
+	} else if (command == "sync" || command == "check") {
 		method = command;
 		long_running = true;
 		if (full) {
@@ -1259,6 +2472,9 @@ static int run(const std::vector<std::string> &p_args) {
 		}
 		if (warnings) {
 			add_param("warnings", "true");
+		}
+		if (retry) {
+			add_param("retry", "true");
 		}
 		if (!since.empty()) {
 			add_param("since", std::to_string(atoll(since.c_str())));
@@ -1360,6 +2576,8 @@ static int run(const std::vector<std::string> &p_args) {
 	} else if (command == "status") {
 		method = "status";
 		may_start = false;
+	} else if (command == "open") {
+		return open_window(root, recovery, now_ms() + (timeout_ms > 0 ? timeout_ms : LONG_TIMEOUT_MS));
 	} else if (command == "serve") {
 		method = "status";
 		long_running = true;
@@ -1430,63 +2648,28 @@ static int run(const std::vector<std::string> &p_args) {
 	const int64_t deadline = now_ms() + timeout_ms + (long_running ? 5000 : 0);
 
 	std::string response;
-	Attempt attempt = ATTEMPT_NO_OWNER;
-	Endpoint endpoint = read_endpoint(root);
-	if (endpoint.valid) {
-		attempt = request(endpoint, request_line, deadline, response);
-	}
+	std::string error;
+	Endpoint endpoint;
+	const Attempt attempt = perform(root, request_line, is_repeatable(method, params), may_start, deadline, endpoint, response, error);
 
 	if (attempt == ATTEMPT_NO_OWNER) {
-		if (!may_start) {
-			if (command == "stop") {
-				printf("{\"stopping\":false,\"running\":false}\n");
-				return EXIT_OK;
-			}
-			printf("{\"running\":false,\"project\":%s}\n", json_escape(root).c_str());
-			return EXIT_UNAVAILABLE;
+		if (may_start) {
+			return emit_error(EXIT_UNAVAILABLE, error);
 		}
-
-		const std::string engine = find_engine();
-		if (engine.empty() || !file_exists(engine)) {
-			return emit_error(EXIT_UNAVAILABLE, "No owner is running and no editor binary was found to start one. Set NEO_ENGINE to the neogodot editor binary.");
+		if (command == "stop") {
+			remove_file(recovery_path(root)); // The next owner tries a normal start.
+			printf("{\"stopping\":false,\"running\":false}\n");
+			return EXIT_OK;
 		}
-		Child child;
-		std::string spawn_error;
-		if (!spawn_owner(engine, root, child, spawn_error)) {
-			return emit_error(EXIT_UNAVAILABLE, spawn_error);
-		}
-
-		// Wait for an owner to answer: the one just started, or another that won
-		// the project lock a moment earlier.
-		int64_t child_gone_at = 0;
-		while (true) {
-			sleep_ms(50);
-			endpoint = read_endpoint(root);
-			if (endpoint.valid) {
-				attempt = request(endpoint, request_line, deadline, response);
-				if (attempt != ATTEMPT_NO_OWNER) {
-					break;
-				}
-			}
-			if (child.poll()) {
-				if (child_gone_at == 0) {
-					child_gone_at = now_ms();
-				} else if (now_ms() - child_gone_at > 15000) {
-					return emit_error(EXIT_UNAVAILABLE, "The owner process ended with code " + std::to_string(child.exit_code) + " and no other owner answered. End of .godot/neo/owner.log:\n" + log_tail(root));
-				}
-			}
-			if (now_ms() >= deadline) {
-				attempt = ATTEMPT_TIMEOUT;
-				break;
-			}
-		}
+		printf("{\"running\":false,\"project\":%s}\n", json_escape(root).c_str());
+		return EXIT_UNAVAILABLE;
 	}
 
 	if (attempt == ATTEMPT_TIMEOUT) {
 		return emit_error(EXIT_TIMEOUT, "The owner did not answer within " + std::to_string(timeout_ms) + " ms. A headless owner does not answer while it imports. Try again, or pass a larger --timeout-ms.");
 	}
 	if (attempt == ATTEMPT_LOST) {
-		return emit_error(EXIT_UNAVAILABLE, "The owner closed the connection before answering. It may have been stopped or replaced by an editor window. Run the command again.");
+		return emit_error(EXIT_UNAVAILABLE, error);
 	}
 
 	std::string raw;
@@ -1519,6 +2702,9 @@ int main(int p_argc, char **p_argv) {
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	SetConsoleOutputCP(CP_UTF8);
+	// The processes started from here inherit this: a crash shows no message box
+	// that somebody would have to close.
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 
 	int wide_argc = 0;
 	LPWSTR *wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);

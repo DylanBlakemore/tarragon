@@ -38,6 +38,7 @@ public:
 		Variant id;
 		String method;
 		Dictionary params;
+		bool mcp = false; // It came as an MCP tools/call.
 	};
 
 	// An owner method offered to MCP clients as a tool.
@@ -57,6 +58,8 @@ public:
 		EXIT_USAGE = 2,
 		EXIT_UNAVAILABLE = 3,
 		EXIT_TIMEOUT = 4,
+		// An owner started in recovery mode found that a normal start is due.
+		EXIT_START_NORMALLY = 75,
 	};
 
 	enum RpcError {
@@ -67,6 +70,8 @@ public:
 		RPC_TIMEOUT = -32001,
 		RPC_REFUSED = -32002,
 		RPC_NOT_FOUND = -32003,
+		// The request was not started. The client sends it to the next owner.
+		RPC_RESTARTING = -32004,
 		// Defined by MCP 2026-07-28.
 		RPC_UNSUPPORTED_PROTOCOL_VERSION = -32022,
 	};
@@ -99,6 +104,7 @@ private:
 	Dictionary server_info;
 	String instructions;
 	Dictionary static_status;
+	Dictionary recovery_notice;
 	uint64_t last_main_poll_msec = 0;
 
 	static void _thread_func(void *p_self);
@@ -121,6 +127,8 @@ public:
 	void set_identity(const String &p_name, const String &p_version, const String &p_instructions);
 	// What "status" answers while the main thread is too busy to answer itself.
 	void set_static_status(const Dictionary &p_status);
+	// In recovery mode: what every answer carries as "recovery".
+	void set_recovery_notice(const Dictionary &p_notice);
 
 	Error listen(const String &p_token);
 	int get_port() const;
@@ -132,6 +140,8 @@ public:
 
 	// Main thread. The answer to a tools/call is put in MCP's result form here.
 	void reply(uint64_t p_client, const Variant &p_id, const Variant &p_result, int p_exit_code = EXIT_OK);
+	// The same without anything added, for the game processes that poll.
+	void reply_plain(uint64_t p_client, const Variant &p_id, const Variant &p_result);
 	void reply_error(uint64_t p_client, const Variant &p_id, int p_code, const String &p_message, int p_exit_code);
 
 	~NeoServer();

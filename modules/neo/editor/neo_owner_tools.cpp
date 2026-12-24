@@ -55,7 +55,8 @@ void NeoOwner::_register_tools() {
 			"Move, copy, delete and rename with neo_move, neo_copy, neo_remove and neo_rename instead of a shell: they keep UIDs and rewrite every reference. "
 			"A move made in a shell or by git is noticed by neo_sync, which reports the references it broke; neo_doctor with fix repairs them. "
 			"No editor window needs focus and no restart is needed after an edit. "
-			"Paths are res:// paths. Call neo_class_info for the API of an engine class in this exact engine build before guessing a method name.");
+			"If the engine crashes it is started again by itself and a sync or read is sent to the new process. A file that crashed it is skipped and reported as an error of kind \"crash\" until the file changes. While a result has a \"recovery\" member, the engine crashes on a normal start with this project and runs without tool scripts, plugins and extensions: fix the cause named there first. "
+			"Run the game with neo_run and tests with neo_test: neither shows a window or takes focus, and several clients can run at once. Paths are res:// paths. Call neo_class_info for the API of an engine class in this exact engine build before guessing a method name.");
 
 	{
 		Dictionary properties;
@@ -71,15 +72,16 @@ void NeoOwner::_register_tools() {
 						   "Call it after you create, edit, move or delete project files and before you run, inspect or test anything. "
 						   "Returns: changed and removed paths, imported files, classes added and removed, and errors (script parse and type errors, failed imports, scenes and resources that do not load or that hold data the engine drops) each with path and message, and line and column where there is one. "
 						   "\"unformatted\" lists changed scenes and resources that are valid and that the engine would write differently. "
-						   "\"ok\" is false when the project has errors. It validates the scripts that changed and the ones that already had errors; neo_check validates all of them.";
+						   "\"ok\" is false when the project has errors. It validates the scripts that changed, the scripts that use something that changed in them, and the ones that already had errors. A scene broken by a change to a script shows up in neo_check.";
 		tool.input_schema = _schema(properties);
 		tool.method = "sync";
 		server.add_tool(tool);
 
 		properties.erase("since");
+		properties["retry"] = _property("boolean", "Also try the files again that were skipped because they crashed the engine.");
 		tool.name = "neo_check";
 		tool.title = "Check every script";
-		tool.description = "Sync, then validate every script and load every scene and resource in the project. Use it before you call work done, and after a change to a class, signal, function, node or property that other files use. "
+		tool.description = "Sync, then validate every script and load every scene and resource in the project. Use it before you call work done, and after a change to a class, signal, node or property that scenes and resources use. "
 						   "Returns the same report as neo_sync with the errors of the whole project.";
 		tool.input_schema = _schema(properties);
 		tool.method = "check";
@@ -272,6 +274,265 @@ void NeoOwner::_register_tools() {
 		tool.input_schema = _schema(properties, { "class" });
 		tool.method = "class.info";
 		tool.read_only = true;
+		server.add_tool(tool);
+	}
+
+	/* Stage 4: runs, gyms and tests */
+
+	const String events_text = "Input events on a timeline. Each is an object with a time (\"at\": a physics tick counted from the start of the run, or \"t\": seconds of game time) and one of: "
+							   "\"tap\": an input action pressed for one tick; \"hold\": an action, with \"for\": ticks; \"action\" with \"pressed\" and optional \"strength\"; "
+							   "\"key\": a key name such as \"Space\" or \"A\", with \"pressed\" or \"for\"; \"mouse_button\": 1 left, 2 right, 3 middle, with \"position\": [x, y] and \"pressed\" or \"for\"; "
+							   "\"mouse_motion\": [x, y] in viewport pixels.";
+	{
+		Dictionary int_list;
+		int_list["type"] = "array";
+		int_list["description"] = "Physics ticks at which to save a PNG of the viewport.";
+		Dictionary int_item;
+		int_item["type"] = "integer";
+		int_list["items"] = int_item;
+
+		Dictionary event_list;
+		event_list["type"] = "array";
+		event_list["description"] = events_text;
+		Dictionary event_item;
+		event_item["type"] = "object";
+		event_list["items"] = event_item;
+
+		Dictionary properties;
+		properties["target"] = _property("string", "What to run: a scene (res://x.tscn), a script that extends SceneTree or MainLoop (res://x.gd), a gym file (res://x.tres of class NeoGym) or a gym's id, which is its file name without the extension.");
+		properties["set"] = _property("object", "Properties to set on the scene's root node before its first tick, by name. A value is a GDScript literal as text (\"3\", \"Vector2(4, 0)\", \"\\\"fire\\\"\"); a res:// path for a property that holds a resource is loaded. \"Child/Path:property\" sets a property of a node below the root. For a gym, these are added to its overrides.");
+		properties["frames"] = _property("integer", "Stop after this many physics ticks.");
+		properties["seconds"] = _property("number", "Stop after this much game time. Game time is ticks, so a run finishes much faster than the wall clock.");
+		properties["until"] = _property("string", "Stop when this expression is true. It is evaluated on the scene's root node each tick, with frame, time, tree and root available, for example \"enemies_left == 0\" or \"frame > 120 and $Player.health < 50\".");
+		properties["start_when"] = _property("string", "Tick 0 of the timeline, the captures and the stop conditions is the first tick on which this expression is true. Use it to skip a loading screen.");
+		properties["timeout"] = _property("number", "Wall-clock seconds after which the run is ended with reason \"timeout\". Default 120, or 600 for a detached run.");
+		properties["seed"] = _property("integer", "Seed of the global random number generator. The same seed, timeline and code give the same run.");
+		properties["capture"] = int_list;
+		properties["film"] = _property("string", "Film a stretch of the run, as \"from-to/every\" in ticks: \"40-160/4\" is every 4th tick from 40 to 160. The result is a contact sheet, one PNG that holds the frames in order with the tick on each. This is the cheap way to see movement: the frames are scaled down on the graphics card and one file is read instead of thirty. At most 300 frames.");
+		properties["film_while"] = _property("string", "Film from the tick on which this expression becomes true until it is false again. Alone it films every 4th tick.");
+		properties["film_label"] = _property("string", "An expression whose value is written on each frame beside the tick, for example \"$Player.state\".");
+		properties["film_crop"] = _property("string", "Path of a node below the root. The frames are the area around it at full size instead of the whole window scaled down.");
+		properties["film_size"] = _property("string", "Size of one frame, as a width or WIDTHxHEIGHT. Default 400 wide.");
+		properties["video"] = _property("boolean", "Also save the film as an animated WebP, which a browser plays. Default false.");
+		properties["draw"] = _property("string", "\"filmed\" draws only the ticks that are filmed or captured, which is faster. Effects that build up over drawn frames then look different. Default \"all\".");
+		properties["play"] = _property("string", "A script with a method play(play: NeoPlay) that drives the scene: it awaits ticks and conditions, sends input, clicks, films and checks. The run ends when it returns, with reason \"played\". neo_class_info has the API of NeoPlay.");
+		properties["record"] = _property("string", "Write the input that arrives during the run to this JSON file, with the seed and the checkpoint values. With show, that is what a person plays.");
+		properties["checkpoints"] = _string_list("Expressions to read every checkpoint_every ticks, for a recording. A replay reads them again and reports the first tick on which one differs.");
+		properties["checkpoint_every"] = _property("integer", "Ticks between checkpoints. Default 30.");
+		properties["replay"] = _property("string", "A file written by record. The run gets its input, seed, resolution and length, and \"replay\" in the result says whether the checkpoints were the same.");
+		properties["capture_every"] = _property("integer", "Also save a PNG every this many ticks.");
+		properties["capture_end"] = _property("boolean", "Save a PNG when the run ends. Default true.");
+		properties["input"] = event_list;
+		properties["report"] = _property("object", "Values to read when the run ends: a name for each, with the expression that gives it, evaluated like \"until\". They come back under \"report\".");
+		properties["expect"] = _property("object", "Checks made when the run ends: a name for each, with an expression that must be true. The ones that are not come back under \"failed\", and \"ok\" is false.");
+		properties["resolution"] = _property("string", "Window size as \"WIDTHxHEIGHT\". The project's own size when omitted.");
+		properties["args"] = _string_list("Arguments for the game, as it reads them with OS.get_cmdline_user_args().");
+		properties["show"] = _property("boolean", "Show the window and run in real time. Default false: the window is never shown, takes no focus, and the game runs as fast as it can at a fixed step.");
+		properties["real_user_dir"] = _property("boolean", "Let the run read and write the project's real user:// folder. Default false: each run gets an empty user:// of its own, so it cannot touch saved games.");
+		properties["detach"] = _property("boolean", "Return at once with the run's id instead of waiting for it to end. Drive it with neo_run_input, neo_run_eval and neo_run_capture and end it with neo_run_stop. A detached run keeps real time, like a played game.");
+		properties["realtime"] = _property("boolean", "Keep real time instead of stepping as fast as the machine goes. Default: true for a detached run, false otherwise. Exact tick numbers for input hold only when this is false.");
+		properties["client"] = _property("string", "A name for the owner of this run. Defaults to this connection. Another owner's run is not stopped, restarted or sent input without force.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run";
+		tool.title = "Run a scene, a script or a gym";
+		tool.description = "Sync, then run the game from a scene, a script or a gym in a process of its own and return what happened. "
+						   "The window is never shown and takes no focus; the game runs at a fixed step as fast as the machine allows, and any number of clients may run at once (a few run together, the rest queue). "
+						   "Returns: \"ok\", \"reason\" (frames, until, played, quit, stopped, timeout, crashed), ticks, the errors the game logged each with file, line, backtrace and a count, the paths of the PNG captures, \"report\" values and \"failed\" expectations, and the end of the log. "
+						   "\"ok\" is true when the run ended as asked, logged no error and no expectation failed. "
+						   "Without frames, seconds or until, a scene runs for one second of game time; a script runs until it quits. "
+						   "The run uses an empty user:// of its own. Files changed while a run is live are reloaded into it by the next neo_sync: scripts keep their state, and resources are replaced in place.";
+		tool.input_schema = _schema(properties, { "target" });
+		tool.method = "run";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["all"] = _property("boolean", "Include runs that are over. Default false.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_list";
+		tool.title = "List runs";
+		tool.description = "The runs this engine process knows: id, state (queued, running, done), who owns each, its target, tick and error count.";
+		tool.input_schema = _schema(properties);
+		tool.method = "run.list";
+		tool.read_only = true;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_status";
+		tool.title = "Status or result of a run";
+		tool.description = "Where a run is: its state, tick and error count while it runs, and its full result once it is over.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.status";
+		tool.read_only = true;
+		server.add_tool(tool);
+
+		properties["wait_ms"] = _property("integer", "How long to wait. Without it the wait lasts until the run ends.");
+		tool.name = "neo_run_wait";
+		tool.title = "Wait for a run to end";
+		tool.description = "Wait for a detached run to end and return its result, as neo_run returns it.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.wait";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+		properties["force"] = _property("boolean", "Act on a run that another client owns.");
+		properties["client"] = _property("string", "The owner name this request comes from. Defaults to this connection.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_stop";
+		tool.title = "Stop a run";
+		tool.description = "End a run and return its result. The game is asked to stop and writes its result; a game that does not answer is ended after three seconds.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.stop";
+		tool.idempotent = false;
+		server.add_tool(tool);
+
+		tool.name = "neo_run_restart";
+		tool.title = "Restart a run's scene";
+		tool.description = "Reload the scene of a live run in the same process, with the run's overrides applied again and its timeline at tick 0. Much faster than a new run, since the project's autoloads stay up.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.restart";
+		server.add_tool(tool);
+
+		Dictionary event_list;
+		event_list["type"] = "array";
+		event_list["description"] = events_text + " Here \"at\" counts from the tick on which the events arrive; without a time an event happens on the next tick.";
+		Dictionary event_item;
+		event_item["type"] = "object";
+		event_list["items"] = event_item;
+		properties["events"] = event_list;
+		tool.name = "neo_run_input";
+		tool.title = "Send input to a run";
+		tool.description = "Send input events to a live run. They go through the engine's Input singleton, so actions, _input callbacks and UI controls all see them. Returns the tick at which the first one is applied.";
+		tool.input_schema = _schema(properties, { "id", "events" });
+		tool.method = "run.input";
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+		properties["name"] = _property("string", "A name for the file. The tick number when omitted.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_capture";
+		tool.title = "Capture a frame of a run";
+		tool.description = "Save a PNG of what a live run draws now and return its path and tick. Read the file to look at it.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.capture";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+		properties["expression"] = _property("string", "An expression evaluated on the scene's root node, with frame, time, tree and root available. It may read state and call methods, for example \"$Player.position\" or \"get_tree().get_node_count()\".");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_eval";
+		tool.title = "Evaluate an expression in a run";
+		tool.description = "Evaluate an expression inside a live run and return its value. An expression that calls a method can change the game's state.";
+		tool.input_schema = _schema(properties, { "id", "expression" });
+		tool.method = "run.eval";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		NeoServer::Tool tool;
+		tool.name = "neo_play_verbs";
+		tool.title = "List the verbs of the game";
+		tool.description = "The project's own commands for driving the game (start a floor, spawn an enemy, give an item), with arguments and descriptions. They are the public methods of the script that extends NeoPlayDriver and is named by the setting neo/play/driver. "
+						   "Call one with neo_play_call, or as play.game.<verb>() from a play script or a test.";
+		tool.input_schema = _schema(Dictionary());
+		tool.method = "play.verbs";
+		tool.read_only = true;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+		properties["verb"] = _property("string", "The verb's name.");
+		properties["args"] = _property("object", "Arguments by name.");
+		properties["timeout"] = _property("number", "Seconds to wait for it. Default 60.");
+		properties["force"] = _property("boolean", "Act on a run that another client owns.");
+		properties["client"] = _property("string", "The owner name this request comes from. Defaults to this connection.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_play_call";
+		tool.title = "Call a verb of the game in a run";
+		tool.description = "Call one of the game's verbs inside a live run (neo_run with detach) and wait until it is done, awaits included. Returns its value and the tick.";
+		tool.input_schema = _schema(properties, { "id", "verb" });
+		tool.method = "run.play";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["a"] = _property("string", "The run to compare against: its id, or a folder of PNG files such as a kept reference.");
+		properties["b"] = _property("string", "The run to check: its id or a folder.");
+		properties["tolerance"] = _property("integer", "How far a colour channel may be off, of 255, before a pixel counts as changed. Default 2.");
+		properties["share"] = _property("number", "The share of changed pixels a picture may have and still be the same. Default 0.00005.");
+		properties["out"] = _property("string", "Folder for the difference pictures. Default: one under .godot/neo.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_diff";
+		tool.title = "Compare the pictures of two runs";
+		tool.description = "Compare the captures and contact sheets of two runs by file name. For each: whether they are the same, how many pixels changed, the area they are in, and a difference picture with the changed pixels in red.";
+		tool.input_schema = _schema(properties, { "a", "b" });
+		tool.method = "diff";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		NeoServer::Tool tool;
+		tool.name = "neo_gym_list";
+		tool.title = "List gyms";
+		tool.description = "The gyms of the project. A gym is a resource file of class NeoGym that names a scene, the property values to start it with, a timeline of input, when to stop, what to capture and what to report. neo_run takes a gym's id as its target. "
+						   "Returns each gym's id, path, scene, description and the properties it overrides.";
+		tool.input_schema = _schema(Dictionary());
+		tool.method = "gym.list";
+		tool.read_only = true;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["paths"] = _string_list("Test files or folders as res:// paths. Default res://tests. In a folder, test files are .gd files named test_*, *_test or *_cases.");
+		properties["case"] = _property("string", "Only cases whose name contains this text.");
+		properties["fresh"] = _property("boolean", "Start a new host process first. Use it when a test left state behind in an autoload.");
+		properties["render"] = _property("boolean", "Run in a host with a renderer and a window that is never shown, for tests that read pixels. Default false: the host is headless.");
+		properties["timeout"] = _property("number", "Seconds for the whole request. Default 300.");
+		properties["case_timeout"] = _property("number", "Seconds one case may take, awaits included. Default 10.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_test";
+		tool.title = "Run tests in a warm game process";
+		tool.description = "Sync, then run test scripts inside a game process that stays up between calls, so the project's start-up cost is paid once. Changed scripts are reloaded into it first. "
+						   "A test file is a script with methods named test_*, each a case, or with one run() method that returns a bool. A case fails when it logs an error (a failed assert, a script error, push_error), returns false, or runs out of time. "
+						   "A case that takes one argument is given a NeoPlay, which awaits ticks and conditions, sends input, clicks buttons, films and checks; what it recorded comes back under \"plays\". "
+						   "Cases may await. Optional hooks: before_all, before_each, after_each, after_all. A script that extends Node is added to the tree while its cases run. "
+						   "Returns counts, and for each failure the file, case, message, file:line and backtrace. gdUnit4 and GUT suites are listed under \"skipped\": run those with their own runner through neo_run. "
+						   "The host is replaced by itself when project.godot or an autoload script changes.";
+		tool.input_schema = _schema(properties);
+		tool.method = "test";
+		tool.idempotent = false;
 		server.add_tool(tool);
 	}
 }
