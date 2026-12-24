@@ -154,6 +154,25 @@ static const char *USAGE =
 		"                    Call one in a live run and wait until it is done.\n"
 		"  diff <run|folder> <run|folder> [--tolerance N] [--share F] [--out DIR]\n"
 		"                    Compare the pictures of two runs by file name.\n"
+		"  render anim <scene|model|SpriteFrames> [options]\n"
+		"                    A contact sheet of an animation. Every animation of the\n"
+		"                    scene gets a row when none is named.\n"
+		"                      --anim NAME           May be given more than once.\n"
+		"                      --clips FILE          Animations of another file.\n"
+		"                      --frames N            Default 12, or 8 in a row.\n"
+		"                      --from S  --to S      A part of the animation.\n"
+		"                      --video               An animated WebP as well.\n"
+		"  render scene <scene|model|mesh|material|texture|folder> [more ...] [options]\n"
+		"                    A picture of each, with the scene's own camera if it has\n"
+		"                    one. Several share a sheet.\n"
+		"                      --at S                After S seconds of play.\n"
+		"                    Both take:\n"
+		"                      --view V,V            corner, front, back, side,\n"
+		"                                            other_side, top or YAW:PITCH.\n"
+		"                      --node PATH           Only this node of the scene.\n"
+		"                      --size N|WxH          Of one picture.\n"
+		"                      --scripts             Run the scene's scripts.\n"
+		"                      --out DIR  --timeout S\n"
 		"  gym list          The gyms of the project (resources of class NeoGym).\n"
 		"  gym run <id> [options]\n"
 		"                    The same as \"run <id>\".\n"
@@ -1330,7 +1349,7 @@ static std::string describe_death(const Death &p_death) {
 
 // Commands that leave the project as it is, so that one more time does no harm.
 static bool is_repeatable(const std::string &p_method, const std::string &p_params) {
-	static const char *READS[] = { "sync", "check", "status", "refs", "resource.read", "fs.stat", "class.info", "gym.list", "play.verbs", "project.get", "export.get", "run.list" };
+	static const char *READS[] = { "sync", "check", "status", "refs", "resource.read", "fs.stat", "class.info", "gym.list", "play.verbs", "render.anim", "render.scene", "project.get", "export.get", "run.list" };
 	for (const char *name : READS) {
 		if (p_method == name) {
 			return true;
@@ -2030,6 +2049,78 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		return EXIT_OK;
 	}
 
+	if (command == "render") {
+		const std::string what = words.empty() ? "" : words[0];
+		if (what != "anim" && what != "scene") {
+			return emit_error(EXIT_USAGE, "Usage: neo render anim <scene> [--anim NAME], or neo render scene <scene> [more ...]. Run \"neo --help\" for the options.");
+		}
+		const bool anim = what == "anim";
+		std::string targets;
+		std::string animations;
+		std::string views;
+		double timeout = 180.0;
+		for (size_t i = 1; i < words.size(); i++) {
+			const std::string word = words[i];
+			const bool is_number = word == "--timeout" || (anim ? word == "--from" || word == "--to" : word == "--at");
+			const bool is_text = word == "--view" || word == "--node" || word == "--size" || word == "--out" || (anim && (word == "--anim" || word == "--clips" || word == "--frames"));
+			if ((is_number || is_text) && i + 1 >= words.size()) {
+				return emit_error(EXIT_USAGE, word + " needs a value.");
+			}
+			if (is_number) {
+				const std::string &value = words[++i];
+				if (!is_number_text(value)) {
+					return emit_error(EXIT_USAGE, word + " needs a number of seconds.");
+				}
+				add(word.substr(2), value);
+				if (word == "--timeout") {
+					timeout = atof(value.c_str());
+				}
+			} else if (word == "--frames") {
+				if (!is_integer_text(words[++i])) {
+					return emit_error(EXIT_USAGE, "--frames needs a whole number.");
+				}
+				add("frames", words[i]);
+			} else if (word == "--anim") {
+				animations += (animations.empty() ? "" : ",") + json_escape(words[++i]);
+			} else if (word == "--view") {
+				std::string item;
+				for (const char c : words[++i] + ",") {
+					if (c != ',') {
+						item += c;
+					} else if (!item.empty()) {
+						views += (views.empty() ? "" : ",") + json_escape(item);
+						item.clear();
+					}
+				}
+			} else if (word == "--clips") {
+				add("clips", json_escape(to_res_path(words[++i], p_root)));
+			} else if (word == "--node" || word == "--size") {
+				add(word.substr(2), json_escape(words[++i]));
+			} else if (word == "--out") {
+				add("out", json_escape(absolute_path(words[++i])));
+			} else if (word == "--scripts" || (anim && word == "--video")) {
+				add(word.substr(2), "true");
+			} else if (word.rfind("--", 0) == 0) {
+				return emit_error(EXIT_USAGE, "Unknown option " + word + " for \"neo render " + what + "\". Run \"neo --help\".");
+			} else {
+				targets += (targets.empty() ? "" : ",") + json_escape(to_res_path(word, p_root));
+			}
+		}
+		if (targets.empty()) {
+			return emit_error(EXIT_USAGE, "\"neo render " + what + "\" needs a file. Run \"neo --help\".");
+		}
+		add("targets", "[" + targets + "]");
+		if (!animations.empty()) {
+			add("animations", "[" + animations + "]");
+		}
+		if (!views.empty()) {
+			add("views", "[" + views + "]");
+		}
+		r_method = "render." + what;
+		r_wait_seconds = (int64_t)timeout + 30;
+		return EXIT_OK;
+	}
+
 	if (command == "play") {
 		if (words.size() == 1 && words[0] == "verbs") {
 			r_method = "play.verbs";
@@ -2393,7 +2484,7 @@ static int run(const std::vector<std::string> &p_args) {
 	bool retry = false;
 	bool recovery = false;
 	std::string since;
-	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "diff";
+	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff";
 	std::string stage4_method;
 	std::string stage4_params;
 	bool stage4_may_start = true;

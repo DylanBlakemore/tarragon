@@ -23,6 +23,7 @@ class NeoFilm : public RefCounted {
 
 	friend class NeoRunDriver;
 	friend class NeoFilmCamera;
+	friend class NeoPreview;
 
 	struct Frame {
 		int64_t tick = 0;
@@ -41,6 +42,7 @@ class NeoFilm : public RefCounted {
 	ObjectID crop_id;
 	Size2i cell; // Size of one frame. A zero is filled in from the shape of the window.
 	int columns = 0;
+	bool labels_above = false; // In a strip above each frame, where they hide nothing.
 	bool sheet = true;
 	bool video = false;
 
@@ -60,6 +62,7 @@ class NeoFilm : public RefCounted {
 	TypedArray<RID> fonts;
 	// Set by the save.
 	PackedStringArray sheet_paths;
+	int label_height = 0; // Of the strip above each frame.
 	String video_path;
 	String save_error;
 
@@ -118,6 +121,7 @@ protected:
 public:
 	// p_region is in pixels of the window. An empty one is the whole window.
 	bool grab(const Ref<NeoFilm> &p_film, int p_index, const Rect2 &p_region, const Size2i &p_size);
+	void grab_viewport(const Ref<NeoFilm> &p_film, int p_index, const RID &p_viewport, const Rect2 &p_region, const Size2i &p_size);
 	// Returns once every frame asked for has arrived.
 	void flush();
 

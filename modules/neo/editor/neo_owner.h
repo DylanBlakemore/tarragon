@@ -295,7 +295,7 @@ class NeoOwner : public EditorPlugin {
 		String gym;
 		String dir; // Absolute OS path of .godot/neo/runs/<id>.
 		String state = "queued"; // queued, running, done.
-		String host_mode; // For a host: "headless" or "render".
+		String host_mode; // For a host: "headless", "render", or "preview" for one that draws scenes.
 		Dictionary spec;
 		Vector<String> process_args;
 		int64_t pid = 0;
@@ -334,7 +334,7 @@ class NeoOwner : public EditorPlugin {
 		uint64_t deadline_msec = 0;
 		Dictionary extra; // Merged into the answer.
 	};
-	// A "test" request between arriving and being handed to a host.
+	// A "test" or "render" request between arriving and being handed to a host.
 	struct TestRequest {
 		uint64_t client = 0;
 		Variant id;
@@ -346,6 +346,7 @@ class NeoOwner : public EditorPlugin {
 		uint64_t started_msec = 0;
 		bool started_host = false;
 		String host_id; // The host it waits for.
+		Dictionary preview; // The command, when it is to draw and not to test.
 	};
 
 	// Processes that wrote their result and are closing: pid, and when to stop waiting.
@@ -363,6 +364,9 @@ class NeoOwner : public EditorPlugin {
 
 	Dictionary _op_run(PendingSync &r_sync);
 	Dictionary _op_test(PendingSync &r_sync);
+	Dictionary _op_render(PendingSync &r_sync, bool p_animations); // neo_owner_render.cpp
+	void _prune_renders(const String &p_folder) const;
+	uint64_t next_render_number = 1;
 	Dictionary _op_gym_list();
 	Dictionary _op_play_verbs();
 	void _diff_command(const NeoServer::Request &p_request);

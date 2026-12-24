@@ -127,13 +127,12 @@ void NeoFilm::_set_image(int p_index, const Ref<Image> &p_image) {
 }
 
 // White text on a dark strip in the top left corner of a frame.
-static void _draw_label(const Ref<Image> &p_image, const Point2i &p_at, const Size2i &p_cell, const String &p_text, const TypedArray<RID> &p_fonts) {
+static void _draw_label(const Ref<Image> &p_image, const Point2i &p_at, const Size2i &p_cell, int p_font_size, const String &p_text, const TypedArray<RID> &p_fonts) {
 	if (p_fonts.is_empty() || p_text.is_empty()) {
 		return;
 	}
-	const int font_size = CLAMP(p_cell.y / 13, 10, 28);
 	const RID shaped = TS->create_shaped_text();
-	TS->shaped_text_add_string(shaped, p_text, p_fonts, font_size);
+	TS->shaped_text_add_string(shaped, p_text, p_fonts, p_font_size);
 	const int glyph_count = TS->shaped_text_get_glyph_count(shaped);
 	const Glyph *glyphs = TS->shaped_text_get_glyphs(shaped);
 	const int ascent = int(Math::ceil(TS->shaped_text_get_ascent(shaped)));
@@ -186,17 +185,24 @@ static void _draw_label(const Ref<Image> &p_image, const Point2i &p_at, const Si
 
 void NeoFilm::_save_sheets(const Vector<Frame> &p_frames) {
 	const Size2i size = p_frames[0].image->get_size();
+	const int font_size = CLAMP(size.y / 13, 10, 28);
+	for (const Frame &frame : p_frames) {
+		if (labels_above && !frame.label.is_empty()) {
+			label_height = font_size * 3 / 2;
+		}
+	}
+	const int pitch = size.y + label_height;
 	const int across = CLAMP(columns > 0 ? columns : SHEET_WIDTH / size.x, 1, p_frames.size());
-	const int down = MAX(1, SHEET_HEIGHT / size.y);
+	const int down = MAX(1, SHEET_HEIGHT / pitch);
 	const int per_sheet = across * down;
 	for (int first = 0; first < p_frames.size(); first += per_sheet) {
 		const int count = MIN(per_sheet, p_frames.size() - first);
-		Ref<Image> image = Image::create_empty(across * size.x, Math::division_round_up(count, across) * size.y, false, Image::FORMAT_RGB8);
+		Ref<Image> image = Image::create_empty(across * size.x, Math::division_round_up(count, across) * pitch, false, Image::FORMAT_RGB8);
 		for (int i = 0; i < count; i++) {
 			const Frame &frame = p_frames[first + i];
-			const Point2i at((i % across) * size.x, (i / across) * size.y);
-			image->blit_rect(frame.image, Rect2i(Point2i(), size), at);
-			_draw_label(image, at, size, frame.label, fonts);
+			const Point2i at((i % across) * size.x, (i / across) * pitch);
+			image->blit_rect(frame.image, Rect2i(Point2i(), size), at + Point2i(0, label_height));
+			_draw_label(image, at, label_height > 0 ? Size2i(size.x, label_height) : size, font_size, frame.label, fonts);
 		}
 		const String path = save_dir.path_join(sheet_paths.is_empty() ? name + ".png" : vformat("%s_%d.png", name, sheet_paths.size() + 1));
 		if (image->save_png(path) != OK) {
@@ -325,17 +331,25 @@ void main() {
 	if (any(greaterThanEqual(pixel, target_size))) {
 		return;
 	}
-	// Sixteen filtered reads cover the area of one pixel down to an eighth of the size.
-	vec3 sum = vec3(0.0);
-	for (int y = 0; y < 4; y++) {
-		for (int x = 0; x < 4; x++) {
-			vec2 uv = params.from + params.size * (vec2(pixel) + (vec2(x, y) + 0.5) / 4.0) / vec2(target_size);
-			if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
-				sum += textureLod(source, uv, 0.0).rgb;
+	vec3 color = vec3(0.0);
+	vec2 source_size = vec2(textureSize(source, 0));
+	if (all(lessThan(abs(params.size * source_size - vec2(target_size)), vec2(0.01)))) {
+		// The same size: the pixels as they are.
+		ivec2 at = pixel + ivec2(round(params.from * source_size));
+		if (all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, ivec2(source_size)))) {
+			color = texelFetch(source, at, 0).rgb;
+		}
+	} else {
+		// Sixteen filtered reads cover the area of one pixel down to an eighth of the size.
+		for (int y = 0; y < 4; y++) {
+			for (int x = 0; x < 4; x++) {
+				vec2 uv = params.from + params.size * (vec2(pixel) + (vec2(x, y) + 0.5) / 4.0) / vec2(target_size);
+				if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+					color += textureLod(source, uv, 0.0).rgb / 16.0;
+				}
 			}
 		}
 	}
-	vec3 color = sum / 16.0;
 	if (params.to_srgb != 0u) {
 		color = clamp(color, vec3(0.0), vec3(1.0));
 		color = mix(1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, color * 12.92, lessThan(color, vec3(0.0031308)));
@@ -478,9 +492,13 @@ bool NeoFilmCamera::grab(const Ref<NeoFilm> &p_film, int p_index, const Rect2 &p
 	if (!viewport.is_valid()) {
 		return false;
 	}
-	p_film->pending.increment();
-	rs->call_on_render_thread(callable_mp(this, &NeoFilmCamera::_grab_on_render_thread).bind(p_film, p_index, viewport, p_region, p_size));
+	grab_viewport(p_film, p_index, viewport, p_region, p_size);
 	return true;
+}
+
+void NeoFilmCamera::grab_viewport(const Ref<NeoFilm> &p_film, int p_index, const RID &p_viewport, const Rect2 &p_region, const Size2i &p_size) {
+	p_film->pending.increment();
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &NeoFilmCamera::_grab_on_render_thread).bind(p_film, p_index, p_viewport, p_region, p_size));
 }
 
 void NeoFilmCamera::_flush_on_render_thread() {

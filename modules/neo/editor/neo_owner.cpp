@@ -1570,7 +1570,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		_request_sync(p_request, false);
 	} else if (method == "check") {
 		_request_sync(p_request, true);
-	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "gym.list" || method == "play.verbs") {
+	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs") {
 		_request_sync(p_request, false);
 	} else if (method == "diff") {
 		_diff_command(p_request);

@@ -9,6 +9,8 @@
 
 #include "neo_run_driver.h"
 
+#include "neo_preview.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
@@ -946,6 +948,10 @@ void NeoRunDriver::_play_ended() {
 	waits.clear();
 	play_instance.unref();
 	play_camera_object.unref();
+	if (preview) {
+		memdelete(preview);
+		preview = nullptr;
+	}
 	if (film_camera) {
 		memdelete(film_camera);
 		film_camera = nullptr;

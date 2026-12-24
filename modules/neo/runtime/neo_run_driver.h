@@ -17,6 +17,7 @@
 #include "core/variant/dictionary.h"
 
 class Control;
+class NeoPreview;
 class Node;
 class SceneTree;
 class Script;
@@ -222,6 +223,10 @@ class NeoRunDriver : public Object {
 	TestJob test;
 	Node *test_holder = nullptr;
 
+	NeoPreview *preview = nullptr;
+	uint64_t preview_command = 0;
+	int preview_errors_before = 0;
+
 	static NeoRunDriver *singleton;
 
 	bool _load_spec(const String &p_path);
@@ -288,6 +293,9 @@ class NeoRunDriver : public Object {
 	void _checkpoints_step();
 	void _write_recording();
 	Array _failed() const;
+
+	void _preview_begin(const Dictionary &p_command);
+	void _preview_step();
 
 	void _test_begin(const Dictionary &p_command);
 	void _test_step();

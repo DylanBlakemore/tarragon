@@ -33,8 +33,8 @@ static const int DEFAULT_MAX_RUNS = 3;
 static const int KEPT_DONE_RUNS = 20;
 // Memory a run needs to start, counting the page file, for itself and for each
 // other start under way. Processes crash without it. Graphics drivers also crash
-// when several start with little physical memory left, so one starts at a time then. NEO_MIN_FREE_MB replaces the first; 0
-// turns both off.
+// when several start with little physical memory left, so one starts at a time
+// then. NEO_MIN_FREE_MB replaces the first; 0 turns both off.
 static const int64_t MIN_FREE_MB = 1536;
 static const int64_t MIN_FREE_PHYSICAL_MB = 1024;
 static const uint64_t MEMORY_WAIT_MSEC = 120000;
@@ -48,6 +48,7 @@ static const uint64_t COMMAND_TIMEOUT_MSEC = 20000;
 // How long one start may count as one, and keep others waiting.
 static const uint64_t PLACE_MSEC = 30000;
 static const uint64_t HOST_IDLE_MSEC = 15 * 60 * 1000;
+static const uint64_t PREVIEW_IDLE_MSEC = 5 * 60 * 1000;
 static const char *HOST_SCENE = "res://.godot/neo/host.tscn";
 
 static uint64_t _msec() {
@@ -669,6 +670,10 @@ void NeoOwner::_run_poll(const NeoServer::Request &p_request) {
 				report["host"] = waiter.extra["host"];
 				report["wall_seconds"] = double(now - uint64_t(int64_t(waiter.extra["started_msec"]))) / 1000.0;
 			}
+			if (waiter.extra.has("render")) {
+				report["host"] = waiter.extra["host"];
+				report["wall_seconds"] = double(now - uint64_t(int64_t(waiter.extra["started_msec"]))) / 1000.0;
+			}
 			report["run"] = run->id;
 			server.reply(waiter.client, waiter.id, report, bool(report.get("ok", false)) ? NeoServer::EXIT_OK : NeoServer::EXIT_PROJECT_ERRORS);
 			run_waiters.remove_at(i);
@@ -850,7 +855,12 @@ NeoOwner::Run *NeoOwner::_host_for(const String &p_mode, bool p_fresh, bool &r_s
 	args.push_back(data_dir);
 	args.push_back("--fixed-fps");
 	args.push_back(itos(ticks_per_second));
-	if (p_mode == "render") {
+	if (p_mode == "preview") {
+		// Its own window is never looked at.
+		args.push_back("--resolution");
+		args.push_back("64x64");
+	}
+	if (p_mode == "render" || p_mode == "preview") {
 		args.push_back("--neo-hidden");
 		args.push_back("--disable-vsync");
 	} else {
@@ -943,7 +953,8 @@ void NeoOwner::_process_test_requests(uint64_t p_now) {
 		}
 		modes_served.insert(request.host_mode);
 
-		if (request.files.is_empty()) {
+		const bool draws = !request.preview.is_empty();
+		if (request.files.is_empty() && !draws) {
 			Dictionary result;
 			result["ok"] = false;
 			result["files"] = request.failures.size();
@@ -970,10 +981,11 @@ void NeoOwner::_process_test_requests(uint64_t p_now) {
 		request.started_host = request.started_host || started;
 
 		if (host->state == "done" || p_now > request.deadline_msec) {
+			const String what = draws ? "preview process" : "test host";
 			Dictionary result = host->state == "done" ? host->result.duplicate() : Dictionary();
 			result["ok"] = false;
 			if (!result.has("message")) {
-				result["message"] = host->state == "done" ? String("The test host ended while it was starting. Its log tail is in log_tail.") : (host->state == "queued" ? "The test host was not started in time: " + _memory_text() + "." : String("The test host did not become ready in time."));
+				result["message"] = host->state == "done" ? vformat("The %s ended while it was starting. Its log tail is in log_tail.", what) : (host->state == "queued" ? vformat("The %s was not started in time: %s.", what, _memory_text()) : vformat("The %s did not become ready in time.", what));
 			}
 			if (host->state != "done") {
 				if (host->state == "running") {
@@ -995,6 +1007,9 @@ void NeoOwner::_process_test_requests(uint64_t p_now) {
 		command["files"] = request.files;
 		command["case"] = request.params.get("case", "");
 		command["case_timeout"] = request.params.get("case_timeout", 10.0);
+		if (draws) {
+			command = request.preview;
+		}
 
 		Dictionary host_info;
 		host_info["id"] = host->id;
@@ -1009,7 +1024,7 @@ void NeoOwner::_process_test_requests(uint64_t p_now) {
 		waiter.run = host->id;
 		waiter.command = _queue_run_command(*host, command);
 		waiter.deadline_msec = request.deadline_msec;
-		waiter.extra["test"] = true;
+		waiter.extra[draws ? "render" : "test"] = true;
 		waiter.extra["failures"] = request.failures;
 		waiter.extra["host"] = host_info;
 		waiter.extra["started_msec"] = int64_t(request.started_msec);
@@ -1192,7 +1207,7 @@ void NeoOwner::_process_runs() {
 				run.timed_out = true;
 				OS::get_singleton()->kill(run.pid);
 				_end_run(run, "timeout");
-			} else if (run.kind == "host" && run.busy_command == 0 && now - run.last_used_msec > HOST_IDLE_MSEC) {
+			} else if (run.kind == "host" && run.busy_command == 0 && now - run.last_used_msec > (run.host_mode == "preview" ? PREVIEW_IDLE_MSEC : HOST_IDLE_MSEC)) {
 				OS::get_singleton()->kill(run.pid);
 				_end_run(run, "stopped");
 			}
@@ -1226,18 +1241,18 @@ void NeoOwner::_process_runs() {
 			} else {
 				Dictionary result = run->result.duplicate();
 				result["ok"] = false;
-				result["message"] = waiter.extra.has("test") ? String("The test host ended while the tests ran. \"current\" names the case it was in, and log_tail holds the end of its log.") : String("The run ended before the command was done.");
+				result["message"] = waiter.extra.has("test") ? String("The test host ended while the tests ran. \"current\" names the case it was in, and log_tail holds the end of its log.") : (waiter.extra.has("render") ? String("The preview process ended while it was drawing. log_tail holds the end of its log.") : String("The run ended before the command was done."));
 				server.reply(waiter.client, waiter.id, result, NeoServer::EXIT_PROJECT_ERRORS);
 			}
 			answered = true;
 		} else if (waiter.deadline_msec && now > waiter.deadline_msec) {
-			if (waiter.extra.has("test")) {
+			if (waiter.extra.has("test") || waiter.extra.has("render")) {
 				// A case that never returns control cannot be given up on from inside.
 				OS::get_singleton()->kill(run->pid);
 				_end_run(*run, "timeout");
 				Dictionary result = run->result.duplicate();
 				result["ok"] = false;
-				result["message"] = "The tests did not finish in time and the host was ended. \"current\" names the case it was in.";
+				result["message"] = waiter.extra.has("render") ? "The pictures were not done in time and the preview process was ended." : "The tests did not finish in time and the host was ended. \"current\" names the case it was in.";
 				server.reply(waiter.client, waiter.id, result, NeoServer::EXIT_TIMEOUT);
 			} else {
 				const String why = run->state == "queued" ? vformat("Run %s has not started. It waits for %s.", run->id, String(_run_summary(*run)["waiting_for"])) : vformat("Run %s has not answered yet.", run->id);

@@ -663,6 +663,8 @@ Dictionary NeoOwner::_run_operation(PendingSync &r_sync) {
 		result = _op_run(r_sync);
 	} else if (r_sync.op == "test") {
 		result = _op_test(r_sync);
+	} else if (r_sync.op == "render.anim" || r_sync.op == "render.scene") {
+		result = _op_render(r_sync, r_sync.op == "render.anim");
 	} else if (r_sync.op == "gym.list") {
 		result = _op_gym_list();
 	} else if (r_sync.op == "play.verbs") {

@@ -500,6 +500,40 @@ void NeoOwner::_register_tools() {
 		server.add_tool(tool);
 	}
 
+	for (const bool anim : { true, false }) {
+		Dictionary properties;
+		if (anim) {
+			properties["target"] = _property("string", "The scene (.tscn), model (.glb, .gltf, .fbx, .blend) or SpriteFrames whose animations to draw, as a res:// path.");
+			properties["animations"] = _string_list("Names of the animations to draw. Without it every animation gets a row, which is the way to see what a model has.");
+			properties["clips"] = _property("string", "A file with other animations to play on the target: an AnimationLibrary, an Animation, or a scene or model that has some. Use it when a project keeps its clips apart from its models.");
+			properties["frames"] = _property("integer", "Pictures for each animation, spread evenly. Default 12 for one animation and 8 for several. Sprites show each of their frames.");
+			properties["from"] = _property("number", "Start this many seconds into the animation.");
+			properties["to"] = _property("number", "End this many seconds into the animation.");
+			properties["video"] = _property("boolean", "Also save one animation as an animated WebP at 30 frames a second, for a person to watch. Default false.");
+		} else {
+			properties["targets"] = _string_list("Scenes, models, meshes, materials or textures to draw, as res:// paths. A folder stands for the scenes and models directly in it. Several share one sheet with their names.");
+			properties["at"] = _property("number", "Seconds to play before the picture is taken. Default 0, or 1 for a scene with particles.");
+		}
+		properties["views"] = _string_list("From where to look at a 3D scene: corner (the default), front (the side that faces +Z, as imported characters do), back, side (from +X), other_side, top, or two angles in degrees as \"YAW:PITCH\". Up to four, each in a row or column of its own.");
+		properties["node"] = _property("string", "Draw only this node of the scene, by its path from the root.");
+		properties["size"] = _property("string", "Pixels of the longer side of one picture, or \"WIDTHxHEIGHT\".");
+		properties["scripts"] = _property("boolean", "Run the scene's scripts. Default false: only tool scripts run, as in the editor. A scene that builds itself in _ready needs this, or neo_run.");
+		properties["out"] = _property("string", "Folder for the pictures. Default: a new one under .godot/neo/renders, where the last 40 are kept.");
+		properties["timeout"] = _property("number", "Seconds for the whole request. Default 180.");
+
+		NeoServer::Tool tool;
+		tool.name = anim ? "neo_render_anim" : "neo_render_scene";
+		tool.title = anim ? "Draw animations as a contact sheet" : "Draw scenes and models";
+		tool.description = String(anim ? "Sync, then draw an animation as a contact sheet: one PNG with the poses in order and the time on each. The camera holds still and is fitted to all poses, so movement shows. "
+									   : "Sync, then draw a picture of a scene, model, mesh, material or texture, or one sheet of several. A scene with a camera is seen through it unless views or node is given. Otherwise the camera is fitted to the scene. ") +
+				"Works on files directly: nothing has to be opened or written, and no window shows. The process that draws stays up, so the first call takes some seconds and the next ones a fraction of one. "
+				"Returns \"sheets\", the paths of the PNG files to read, and for each scene its size in units and the spacing of the floor grid. " +
+				(anim ? "\"animations\" lists all the scene has with their lengths. \"missing\" names tracks that find no node, bone or property in the scene, the usual reason for a model that does not move." : "\"errors\" lists what the engine logged meanwhile.");
+		tool.input_schema = _schema(properties, { anim ? "target" : "targets" });
+		tool.method = anim ? "render.anim" : "render.scene";
+		server.add_tool(tool);
+	}
+
 	{
 		NeoServer::Tool tool;
 		tool.name = "neo_gym_list";

@@ -6,6 +6,8 @@
 
 #include "neo_run_driver.h"
 
+#include "neo_preview.h"
+
 #include "core/config/engine.h"
 #include "core/input/input.h"
 #include "core/input/input_map.h"
@@ -732,7 +734,8 @@ void NeoRunDriver::_process_frame() {
 
 	if (kind == "host") {
 		_test_step();
-		if (test_phase == TEST_IDLE) {
+		_preview_step();
+		if (test_phase == TEST_IDLE && !(preview && preview->is_busy())) {
 			// A host waiting for work must not spin a core.
 			OS::get_singleton()->delay_usec(4000);
 		}
@@ -779,6 +782,9 @@ void NeoRunDriver::_frame_post_draw() {
 		return;
 	}
 	_films_draw();
+	if (preview) {
+		preview->drawn();
+	}
 	const Vector<Capture> due = pending_captures;
 	pending_captures.clear();
 	for (const Capture &capture : due) {
@@ -1192,11 +1198,63 @@ void NeoRunDriver::_command(const Dictionary &p_command) {
 		_command_verb(command, p_command);
 	} else if (name == "test") {
 		_test_begin(p_command);
+	} else if (name == "preview") {
+		_preview_begin(p_command);
 	} else {
 		result["ok"] = false;
 		result["error"] = vformat("Unknown command \"%s\".", name);
 		_report(command, result);
 	}
+}
+
+void NeoRunDriver::_preview_begin(const Dictionary &p_command) {
+	const uint64_t command = uint64_t(_int_of(p_command, "id", 0));
+	if (!preview) {
+		preview = memnew(NeoPreview);
+	}
+	if (preview->is_busy() || test_phase != TEST_IDLE) {
+		Dictionary busy;
+		busy["ok"] = false;
+		busy["error"] = "The preview process is drawing something else.";
+		_report(command, busy);
+		return;
+	}
+	preview_command = command;
+	{
+		MutexLock lock(error_mutex);
+		case_errors.clear();
+		collecting_case_errors = true;
+		preview_errors_before = error_count;
+	}
+	preview->begin(tree, p_command);
+	state_text = "drawing";
+}
+
+void NeoRunDriver::_preview_step() {
+	if (!preview) {
+		return;
+	}
+	preview->step();
+	Dictionary result;
+	if (!preview->take_result(result)) {
+		return;
+	}
+	{
+		MutexLock lock(error_mutex);
+		collecting_case_errors = false;
+		if (!case_errors.is_empty()) {
+			Array list;
+			for (const Dictionary &error : case_errors) {
+				list.push_back(error);
+			}
+			result["errors"] = list;
+			result["error_count"] = error_count - preview_errors_before;
+			result["ok"] = false;
+		}
+		case_errors.clear();
+	}
+	state_text = "ready";
+	_report(preview_command, result);
 }
 
 Dictionary NeoRunDriver::_command_reload(const Dictionary &p_command) {

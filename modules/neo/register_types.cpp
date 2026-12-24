@@ -8,6 +8,7 @@
 
 #include "runtime/neo_gym.h"
 #include "runtime/neo_play.h"
+#include "runtime/neo_preview.h"
 #include "runtime/neo_run_driver.h"
 
 #include "core/config/project_settings.h"
@@ -29,6 +30,7 @@ void initialize_neo_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_ABSTRACT_CLASS(NeoFilm);
 		GDREGISTER_INTERNAL_CLASS(NeoPlayWait);
 		GDREGISTER_INTERNAL_CLASS(NeoFilmCamera);
+		GDREGISTER_INTERNAL_CLASS(NeoPreview);
 		GDREGISTER_INTERNAL_CLASS(NeoRunDriver);
 		// The script with the game's verbs. Unset in a project that has none, and then
 		// nothing is written to project.godot.
