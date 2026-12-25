@@ -705,7 +705,7 @@ void ImportDock::_reimport() {
 		config->save(params->paths[i] + ".import");
 	}
 
-	EditorFileSystem::get_singleton()->reimport_files(params->paths);
+	EditorFileSystem::get_singleton()->neo_reimport_anew(params->paths);
 	EditorFileSystem::get_singleton()->filesystem_changed(); // It changed, so force emitting the signal.
 
 	_set_dirty(false);

@@ -16,6 +16,7 @@
 #include "core/object/class_db.h"
 
 #ifdef TOOLS_ENABLED
+#include "editor/neo_import_store.h"
 #include "editor/neo_owner.h"
 
 #include "editor/plugins/editor_plugin.h"
@@ -43,11 +44,17 @@ void initialize_neo_module(ModuleInitializationLevel p_level) {
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		EditorPlugins::add_by_type<NeoOwner>();
+		NeoImportStore::install();
 	}
 #endif
 }
 
 void uninitialize_neo_module(ModuleInitializationLevel p_level) {
+#ifdef TOOLS_ENABLED
+	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		NeoImportStore::uninstall();
+	}
+#endif
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
 		NeoRunDriver::destroy();
 	}

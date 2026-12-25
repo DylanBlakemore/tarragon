@@ -122,6 +122,30 @@ void NeoSystem::Record::write(uint64_t p_offset, const char *p_bytes, uint32_t p
 	WriteFile((HANDLE)handle, p_bytes, p_size, &written, &at);
 }
 
+bool NeoSystem::MachineLock::try_lock(const String &p_name) {
+	unlock();
+	const Char16String wide = ("Local\\neogodot-" + p_name).utf16();
+	HANDLE mutex = CreateMutexW(nullptr, FALSE, (LPCWSTR)wide.get_data());
+	if (!mutex) {
+		return false;
+	}
+	const DWORD got = WaitForSingleObject(mutex, 0);
+	if (got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) {
+		CloseHandle(mutex);
+		return false;
+	}
+	handle = mutex;
+	return true;
+}
+
+void NeoSystem::MachineLock::unlock() {
+	if (handle) {
+		ReleaseMutex((HANDLE)handle);
+		CloseHandle((HANDLE)handle);
+		handle = nullptr;
+	}
+}
+
 static LPTOP_LEVEL_EXCEPTION_FILTER previous_filter = nullptr;
 
 // The C runtime hands a fault to the engine's own crash handler on the main
@@ -158,6 +182,7 @@ static const uint32_t ABORT_CODE = 0xC0000409;
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static int64_t _meminfo_mb(const char *const *p_names) {
@@ -215,6 +240,25 @@ void NeoSystem::Record::write(uint64_t p_offset, const char *p_bytes, uint32_t p
 	if (fd >= 0) {
 		const ssize_t written = pwrite(fd, p_bytes, p_size, off_t(p_offset));
 		(void)written;
+	}
+}
+
+bool NeoSystem::MachineLock::try_lock(const String &p_name) {
+	unlock();
+	const String path = vformat("/tmp/neogodot-%d-%s", int64_t(getuid()), p_name);
+	const int file = ::open(path.utf8().get_data(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (file >= 0 && flock(file, LOCK_EX | LOCK_NB) != 0) {
+		::close(file);
+		return false;
+	}
+	fd = file;
+	return file >= 0;
+}
+
+void NeoSystem::MachineLock::unlock() {
+	if (fd >= 0) {
+		::close(fd); // This gives the lock back.
+		fd = -1;
 	}
 }
 

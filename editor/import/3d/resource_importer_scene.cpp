@@ -32,6 +32,7 @@
 
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/class_db.h"
@@ -1455,6 +1456,13 @@ Node *ResourceImporterScene::_replace_node_with_type_and_script(Node *p_node, St
 	return p_node;
 }
 
+// neo: a scene keeps a reference to such a material. What is in it does not matter to the import.
+static Ref<Material> _load_referred_material(const String &p_path, ResourceFormatLoader::CacheMode p_cache_mode = ResourceFormatLoader::CACHE_MODE_REUSE) {
+	NeoInputs::note(NeoInputs::RESOURCE_REFERRED, p_path);
+	NeoInputsHeld inputs_held;
+	return ResourceLoader::load(p_path, "", p_cache_mode);
+}
+
 Node *ResourceImporterScene::_post_fix_node(Node *p_node, Node *p_root, HashMap<Ref<ImporterMesh>, Vector<Ref<Shape3D>>> &collision_map, Pair<PackedVector3Array, PackedInt32Array> &r_occluder_arrays, HashSet<Ref<ImporterMesh>> &r_scanned_meshes, const Dictionary &p_node_data, const Dictionary &p_material_data, const Dictionary &p_animation_data, float p_animation_fps, float p_applied_root_scale, const String &p_source_file, const HashMap<StringName, Variant> &p_options) {
 	// children first
 	for (int i = 0; i < p_node->get_child_count(); i++) {
@@ -1679,19 +1687,19 @@ Node *ResourceImporterScene::_post_fix_node(Node *p_node, Node *p_root, HashMap<
 							ResourceSaver::save(mat, file_path);
 						}
 
-						Ref<Material> external_mat = ResourceLoader::load(file_path, "", ResourceFormatLoader::CACHE_MODE_REPLACE);
+						Ref<Material> external_mat = _load_referred_material(file_path, ResourceFormatLoader::CACHE_MODE_REPLACE);
 						if (external_mat.is_valid()) {
 							m->set_surface_material(i, external_mat);
 						}
 					}
 					if (matdata.has("use_external/enabled") && bool(matdata["use_external/enabled"]) && matdata.has("use_external/path")) {
 						String path = matdata["use_external/path"];
-						Ref<Material> external_mat = ResourceLoader::load(path);
+						Ref<Material> external_mat = _load_referred_material(path);
 						if (external_mat.is_null()) {
 							if (matdata.has("use_external/fallback_path")) {
 								const String fallback_save_path = matdata["use_external/fallback_path"];
 								if (!fallback_save_path.is_empty()) {
-									external_mat = ResourceLoader::load(fallback_save_path);
+									external_mat = _load_referred_material(fallback_save_path);
 									if (external_mat.is_valid()) {
 										path = fallback_save_path;
 									}
@@ -3584,6 +3592,33 @@ void ResourceImporterScene::add_scene_importer(Ref<EditorSceneFormatImporter> p_
 	} else {
 		scene_importers.push_back(p_importer);
 	}
+}
+
+// neo: importers and import plugins that a project or an extension adds.
+bool ResourceImporterScene::is_custom_code(const Object *p_object) {
+	const StringName name = p_object->get_class_name();
+	if (p_object->get_script_instance()) {
+		return true;
+	}
+	if (!ClassDB::class_exists(name)) {
+		return false; // The engine does not register all of its own.
+	}
+	const ClassDB::APIType api = ClassDB::get_api_type(name);
+	return api == ClassDB::API_EXTENSION || api == ClassDB::API_EDITOR_EXTENSION;
+}
+
+bool ResourceImporterScene::has_custom_code() {
+	for (const Ref<EditorSceneFormatImporter> &importer : scene_importers) {
+		if (is_custom_code(importer.ptr())) {
+			return true;
+		}
+	}
+	for (const Ref<EditorScenePostImportPlugin> &plugin : post_importer_plugins) {
+		if (is_custom_code(plugin.ptr())) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void ResourceImporterScene::remove_post_importer_plugin(const Ref<EditorScenePostImportPlugin> &p_plugin) {

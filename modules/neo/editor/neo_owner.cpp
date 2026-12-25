@@ -6,6 +6,7 @@
 
 #include "neo_owner.h"
 
+#include "neo_import_store.h"
 #include "neo_tables_dock.h"
 
 #include "core/config/engine.h"
@@ -1382,6 +1383,7 @@ Dictionary NeoOwner::_status() const {
 	timing["last_check_ms"] = last_check_msec;
 	timing["last_check_scripts"] = last_check_count;
 	status["timing"] = timing;
+	status["import_cache"] = NeoImportStore::get_counts();
 	int resources_with_problems = 0;
 	for (const KeyValue<String, ResourceState> &E : resource_states) {
 		if (!E.value.issues.is_empty()) {
@@ -1646,6 +1648,13 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		result["pid"] = OS::get_singleton()->get_process_id();
 		server.reply(p_request.client, p_request.id, result);
 		quit_countdown = 2;
+	} else if (method == "cache") {
+		const Dictionary cache = bool(p_request.params.get("clear", false)) ? NeoImportStore::clear() : NeoImportStore::describe();
+		if (cache.has("error")) {
+			server.reply_error(p_request.client, p_request.id, NeoServer::RPC_REFUSED, cache["error"], NeoServer::EXIT_UNAVAILABLE);
+		} else {
+			server.reply(p_request.client, p_request.id, cache);
+		}
 	} else if (method == "handover") {
 		// Asked by an editor window that is starting on this project.
 		Dictionary result;
@@ -1664,7 +1673,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, cache, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 

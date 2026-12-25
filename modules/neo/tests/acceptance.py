@@ -26,6 +26,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 IS_WINDOWS = sys.platform == "win32"
 
+# The checks do not fill the user's store of imports, and they see every import.
+os.environ.setdefault("NEO_IMPORT_CACHE", "0")
+
 
 def default_binary(pattern):
     bin_dir = os.path.join(REPO, "bin")

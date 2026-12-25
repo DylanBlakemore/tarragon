@@ -203,6 +203,11 @@ static const char *USAGE =
 		"  ui                Open the page of this project in the browser: tables and\n"
 		"                    import settings to edit, pictures, runs and problems.\n"
 		"  status            What the owner is doing. Does not start one.\n"
+		"  cache [clear]     The store of imports that all projects of this user share:\n"
+		"                    its folder, size and limit. A new git worktree takes its\n"
+		"                    imports from there and from the other checkouts. status\n"
+		"                    lists what was not stored and why. clear empties it.\n"
+		"                    NEO_IMPORT_CACHE names another folder, or 0 for none.\n"
 		"  serve             Start a headless owner if none is running.\n"
 		"  open [--recovery] Open the editor window and wait until the project is\n"
 		"                    loaded. It takes over from a headless owner. When the\n"
@@ -2888,6 +2893,14 @@ static int run(const std::vector<std::string> &p_args) {
 	} else if (command == "serve" || command == "ui") {
 		method = "status";
 		long_running = true;
+	} else if (command == "cache") {
+		if (positional.size() > 1 || (positional.size() == 1 && positional[0] != "clear")) {
+			return emit_error(EXIT_USAGE, "Usage: neo cache [clear]");
+		}
+		method = "cache";
+		if (!positional.empty()) {
+			add_param("clear", "true");
+		}
 	} else if (command == "stop") {
 		method = "stop";
 		may_start = false;

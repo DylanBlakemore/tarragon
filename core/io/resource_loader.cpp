@@ -729,6 +729,9 @@ void ResourceLoader::_load_threaded_request_setup_user_token(LoadToken *p_token,
 }
 
 Ref<Resource> ResourceLoader::load(const String &p_path, const String &p_type_hint, CacheMode p_cache_mode, Error *r_error) {
+	NeoInputs::note(NeoInputs::RESOURCE_LOADED, p_path);
+	NeoInputsHeld inputs_held; // The files it reads belong to the resource.
+
 	if (r_error) {
 		*r_error = OK;
 	}
@@ -1252,6 +1255,9 @@ Ref<Resource> ResourceLoader::get_resource_ref_override(const String &p_path) {
 }
 
 bool ResourceLoader::exists(const String &p_path, const String &p_type_hint) {
+	NeoInputs::note(NeoInputs::FILE_PROBED, p_path);
+	NeoInputsHeld inputs_held;
+
 	String local_path = _validate_local_path(p_path);
 
 	if (ResourceCache::has(local_path)) {
@@ -1391,6 +1397,9 @@ void ResourceLoader::get_classes_used(const String &p_path, HashSet<StringName> 
 }
 
 String ResourceLoader::get_resource_type(const String &p_path) {
+	NeoInputs::note(NeoInputs::RESOURCE_REFERRED, p_path);
+	NeoInputsHeld inputs_held;
+
 	String local_path = _validate_local_path(p_path);
 
 	for (int i = 0; i < loader_count; i++) {
@@ -1417,6 +1426,9 @@ String ResourceLoader::get_resource_script_class(const String &p_path) {
 }
 
 ResourceUID::ID ResourceLoader::get_resource_uid(const String &p_path) {
+	NeoInputs::note(NeoInputs::RESOURCE_REFERRED, p_path);
+	NeoInputsHeld inputs_held;
+
 	const String local_path = _validate_local_path(p_path);
 	if (!Engine::get_singleton()->is_editor_hint()) {
 		return ResourceUID::get_singleton()->get_path_id(local_path);

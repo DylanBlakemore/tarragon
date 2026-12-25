@@ -430,6 +430,9 @@ Variant ProjectSettings::get_setting_with_override(const StringName &p_name) con
 			// Custom features are checked in OS.has_feature() already. No need to check twice.
 			const RBMap<StringName, VariantContainer>::Element *override_prop = props.find((*overrides)[i].second);
 			if (override_prop) {
+				if (unlikely(NeoInputs::is_tracing())) {
+					NeoInputs::setting_noted(p_name, override_prop->get().variant);
+				}
 				return override_prop->get().variant;
 			}
 		}
@@ -441,6 +444,9 @@ Variant ProjectSettings::get_setting_with_override(const StringName &p_name) con
 		return Variant();
 	}
 
+	if (unlikely(NeoInputs::is_tracing())) {
+		NeoInputs::setting_noted(p_name, prop->get().variant);
+	}
 	return prop->get().variant;
 }
 

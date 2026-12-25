@@ -2877,8 +2877,8 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 	return err;
 }
 
-Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant *p_generator_parameters, bool p_update_file_system) {
-	print_verbose(vformat("EditorFileSystem: Importing file: %s", p_file));
+Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant *p_generator_parameters, bool p_update_file_system, bool p_only_restore) {
+	print_verbose(vformat("EditorFileSystem: %s file: %s", p_only_restore ? "Looking for an earlier import of" : "Importing", p_file));
 	uint64_t start_time = OS::get_singleton()->get_ticks_msec();
 	if (!FileAccess::exists(p_file)) {
 		// neo: importing a file that has vanished would overwrite the record of the
@@ -2986,9 +2986,19 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		}
 	}
 
+	HashSet<StringName> foreign_params; // neo.
 	if (FileAccess::exists(p_file + ".import")) {
+		HashSet<StringName> own_params;
+		for (const KeyValue<StringName, Variant> &E : params) {
+			own_params.insert(E.key);
+		}
 		// We only want to handle compat for existing files, not new ones.
 		importer->handle_compatibility_options(params);
+		for (const KeyValue<StringName, Variant> &E : params) {
+			if (!own_params.has(E.key)) {
+				foreign_params.insert(E.key);
+			}
+		}
 	}
 
 	//mix with default params, in case a parameter is missing
@@ -2999,6 +3009,7 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		if (!params.has(E.option.name)) { //this one is not present
 			params[E.option.name] = E.default_value;
 		}
+		foreign_params.erase(E.option.name);
 	}
 
 	if (load_default && ProjectSettings::get_singleton()->has_setting("importer_defaults/" + importer->get_importer_name())) {
@@ -3020,7 +3031,33 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	List<String> import_variants;
 	List<String> gen_files;
 	Variant meta;
-	Error err = importer->import(uid, p_file, base_path, params, &import_variants, &gen_files, &meta);
+	NeoImportJob job;
+	job.source = p_file;
+	job.base_path = base_path;
+	job.group_file = group_file;
+	job.importer = importer.ptr();
+	job.uid = uid;
+	job.params = &params;
+	job.foreign_params = &foreign_params;
+	job.generator_parameters = generator_parameters;
+	job.variants = &import_variants;
+	job.gen_files = &gen_files;
+	job.metadata = &meta;
+
+	Error err = OK;
+	if (p_only_restore) {
+		if (!NeoHooks::import_restore || !NeoHooks::import_restore(job)) {
+			return ERR_DOES_NOT_EXIST;
+		}
+	} else {
+		if (NeoHooks::import_started) {
+			NeoHooks::import_started(job);
+		}
+		err = importer->import(uid, p_file, base_path, params, &import_variants, &gen_files, &meta);
+		if (NeoHooks::import_ended) {
+			NeoHooks::import_ended(job, err);
+		}
+	}
 
 	// As import is complete, save the .import file.
 
@@ -3125,10 +3162,19 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		Ref<FileAccess> md5s = FileAccess::open(base_path + ".md5", FileAccess::WRITE);
 		ERR_FAIL_COND_V_MSG(md5s.is_null(), ERR_FILE_CANT_OPEN, "Cannot open MD5 file '" + base_path + ".md5'.");
 
-		md5s->store_line("source_md5=\"" + FileAccess::get_md5(p_file) + "\"");
-		if (dest_paths.size()) {
-			md5s->store_line("dest_md5=\"" + FileAccess::get_multiple_md5(dest_paths) + "\"\n");
+		if (job.source_md5.is_empty()) {
+			job.source_md5 = FileAccess::get_md5(p_file);
 		}
+		md5s->store_line("source_md5=\"" + job.source_md5 + "\"");
+		if (dest_paths.size()) {
+			if (job.dest_md5.is_empty()) {
+				job.dest_md5 = FileAccess::get_multiple_md5(dest_paths);
+			}
+			md5s->store_line("dest_md5=\"" + job.dest_md5 + "\"\n");
+		}
+	}
+	if (!p_only_restore && err == OK && NeoHooks::import_done) {
+		NeoHooks::import_done(job, dest_paths);
 	}
 
 	if (p_update_file_system) {
@@ -3330,6 +3376,60 @@ void EditorFileSystem::_reimport_thread(uint32_t p_index, ImportThreadData *p_im
 	p_import_data->imported_sem->post();
 }
 
+void EditorFileSystem::_restore_thread(uint32_t p_index, RestoreData *p_data) {
+	ResourceLoader::set_is_import_thread(true);
+	p_data->restored[p_index] = _reimport_file(p_data->files[p_index].path, HashMap<StringName, Variant>(), String(), nullptr, true, true) == OK;
+	ResourceLoader::set_is_import_thread(false);
+}
+
+void EditorFileSystem::_restore_imports(Vector<ImportFile> &r_files, const HashSet<String> &p_groups, EditorProgress *p_progress) {
+	Vector<ImportFile> left;
+	int from = 0;
+	while (from < r_files.size()) {
+		// Files that others are built from have a lower order, and are in place first.
+		Vector<ImportFile> batch;
+		const int order = r_files[from].order;
+		for (; from < r_files.size() && r_files[from].order == order; from++) {
+			if (p_groups.has(r_files[from].path)) {
+				left.push_back(r_files[from]);
+			} else {
+				batch.push_back(r_files[from]);
+			}
+		}
+		if (batch.is_empty()) {
+			continue;
+		}
+		LocalVector<uint8_t> restored;
+		restored.resize_initialized(batch.size());
+		RestoreData data;
+		data.files = batch.ptr();
+		data.restored = restored.ptr();
+		if (batch.size() == 1) {
+			restored[0] = _reimport_file(batch[0].path, HashMap<StringName, Variant>(), String(), nullptr, true, true) == OK;
+		} else {
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			const WorkerThreadPool::GroupID task = pool->add_template_group_task(this, &EditorFileSystem::_restore_thread, &data, batch.size(), -1, false, TTR("Restore earlier imports"));
+			while (!pool->is_group_task_completed(task)) {
+				p_progress->step(TTR("Restoring earlier imports..."), from - batch.size() + pool->get_group_processed_element_count(task), false);
+				OS::get_singleton()->delay_usec(2000);
+			}
+			pool->wait_for_group_task_completion(task);
+		}
+		for (int i = 0; i < batch.size(); i++) {
+			if (!restored[i]) {
+				left.push_back(batch[i]);
+			}
+		}
+	}
+	r_files = left;
+}
+
+void EditorFileSystem::neo_reimport_anew(const Vector<String> &p_files) {
+	importers_must_run = true;
+	reimport_files(p_files);
+	importers_must_run = false;
+}
+
 void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 	ERR_FAIL_COND_MSG(importing, "Attempted to call reimport_files() recursively, this is not allowed.");
 	importing = true;
@@ -3409,6 +3509,10 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 #else
 	bool use_multiple_threads = false;
 #endif
+
+	if (NeoHooks::import_restore && !importers_must_run) {
+		_restore_imports(reimport_files, groups_to_reimport, ep);
+	}
 
 	int from = 0;
 	Semaphore imported_sem;
@@ -3497,6 +3601,9 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 		}
 	}
 	ep->step(TTR("Finalizing Asset Import..."), p_files.size());
+	if (NeoHooks::import_batch_ended) {
+		NeoHooks::import_batch_ended();
+	}
 
 	ResourceUID::get_singleton()->update_cache(); // After reimporting, update the cache.
 	_save_filesystem_cache();
@@ -3523,6 +3630,7 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 Error EditorFileSystem::reimport_append(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant p_generator_parameters) {
 	Vector<String> reloads;
 	reloads.append(p_file);
+	NeoInputs::note(NeoInputs::OTHER_IMPORT, p_file);
 
 	// Emit the resource_reimporting signal for the single file before the actual importation.
 	emit_signal(SNAME("resources_reimporting"), reloads);
@@ -3557,8 +3665,8 @@ Ref<Resource> EditorFileSystem::_load_resource_on_startup(ResourceFormatImporter
 		return res;
 	}
 
-	// Retry after importing the resource.
-	if (singleton->_reimport_file(p_path, HashMap<StringName, Variant>(), "", nullptr, false) != OK) {
+	// Retry after importing the resource. neo: or after finding an earlier import of it.
+	if (singleton->_reimport_file(p_path, HashMap<StringName, Variant>(), "", nullptr, false, true) != OK && singleton->_reimport_file(p_path, HashMap<StringName, Variant>(), "", nullptr, false) != OK) {
 		return Ref<Resource>();
 	}
 	return p_importer->load_internal(p_path, r_error, p_use_sub_threads, r_progress, p_cache_mode, false);

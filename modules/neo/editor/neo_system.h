@@ -34,6 +34,18 @@ public:
 	void write(uint64_t p_offset, const char *p_bytes, uint32_t p_size);
 };
 
+// A lock that one process on this computer holds at a time. It is given back when
+// the process ends, whatever way it ends. Taken and given back on one thread.
+class MachineLock {
+	void *handle = nullptr;
+	int fd = -1;
+
+public:
+	bool try_lock(const String &p_name);
+	void unlock();
+	~MachineLock() { unlock(); }
+};
+
 // Has p_crashed called for a fault on any thread and for abort(), with the exit
 // code of the fault. With p_end the process ends right after that.
 void watch_crashes(void (*p_crashed)(uint32_t p_code), bool p_end);

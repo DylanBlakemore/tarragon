@@ -37,6 +37,7 @@
 #include "core/io/file_access_encrypted.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/marshalls.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_uid.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -52,6 +53,7 @@ Ref<FileAccess> FileAccess::create(AccessType p_access) {
 }
 
 bool FileAccess::exists(const String &p_name) {
+	NeoInputs::note(NeoInputs::FILE_PROBED, p_name);
 	if (PackedData::get_singleton() && !PackedData::get_singleton()->is_disabled() && PackedData::get_singleton()->has_path(p_name)) {
 		return true;
 	}
@@ -158,6 +160,8 @@ Error FileAccess::reopen(const String &p_path, int p_mode_flags) {
 }
 
 Ref<FileAccess> FileAccess::open(const String &p_path, int p_mode_flags, Error *r_error) {
+	NeoInputs::note((p_mode_flags & WRITE) ? NeoInputs::FILE_WRITTEN : NeoInputs::FILE_READ, p_path);
+
 	//try packed data first
 
 	Ref<FileAccess> ret;

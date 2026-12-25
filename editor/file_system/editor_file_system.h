@@ -42,6 +42,7 @@
 class ResourceFormatImporter;
 class FileAccess;
 
+struct EditorProgress;
 struct EditorProgressBG;
 class EditorFileSystemDirectory : public Object {
 	GDCLASS(EditorFileSystemDirectory, Object);
@@ -274,7 +275,7 @@ class EditorFileSystem : public Node {
 
 	void _update_extensions();
 
-	Error _reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options = HashMap<StringName, Variant>(), const String &p_custom_importer = String(), Variant *generator_parameters = nullptr, bool p_update_file_system = true);
+	Error _reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options = HashMap<StringName, Variant>(), const String &p_custom_importer = String(), Variant *generator_parameters = nullptr, bool p_update_file_system = true, bool p_only_restore = false);
 	Error _reimport_group(const String &p_group_file, const Vector<String> &p_files);
 
 	bool _test_for_reimport(const String &p_path, const String &p_expected_import_md5);
@@ -360,6 +361,15 @@ class EditorFileSystem : public Node {
 
 	void _reimport_thread(uint32_t p_index, ImportThreadData *p_import_data);
 
+	// neo: outputs of an earlier import, put in place without running the importer.
+	struct RestoreData {
+		const ImportFile *files = nullptr;
+		uint8_t *restored = nullptr;
+	};
+	bool importers_must_run = false;
+	void _restore_thread(uint32_t p_index, RestoreData *p_data);
+	void _restore_imports(Vector<ImportFile> &r_files, const HashSet<String> &p_groups, EditorProgress *p_progress);
+
 	static ResourceUID::ID _resource_saver_get_resource_id_for_path(const String &p_path, bool p_generate);
 
 	bool _scan_extensions();
@@ -395,6 +405,8 @@ public:
 	void update_files(const Vector<String> &p_script_paths);
 	// neo: makes the next scan_changes() re-test these paths whatever their timestamps say.
 	void neo_mark_dirty(const Vector<String> &p_paths);
+	// neo: like reimport_files, and the importers run even where a stored import would do.
+	void neo_reimport_anew(const Vector<String> &p_files);
 	HashSet<String> get_valid_extensions() const;
 	void register_global_class_script(const String &p_search_path, const String &p_target_path);
 

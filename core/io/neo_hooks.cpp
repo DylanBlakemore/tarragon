@@ -29,3 +29,13 @@ void (*NeoHooks::game_stage)(int) = nullptr;
 String NeoHooks::text_save_redirect;
 String NeoHooks::project_text_at_load;
 bool NeoHooks::project_text_at_load_valid = false;
+bool (*NeoHooks::import_restore)(NeoImportJob &) = nullptr;
+void (*NeoHooks::import_started)(NeoImportJob &) = nullptr;
+void (*NeoHooks::import_ended)(NeoImportJob &, Error) = nullptr;
+void (*NeoHooks::import_done)(NeoImportJob &, const Vector<String> &) = nullptr;
+void (*NeoHooks::import_batch_ended)() = nullptr;
+
+SafeNumeric<uint32_t> NeoInputs::traces;
+void (*NeoInputs::path_noted)(Kind, const String &) = nullptr;
+void (*NeoInputs::setting_noted)(const StringName &, const Variant &) = nullptr;
+void (*NeoInputs::held)(bool) = nullptr;

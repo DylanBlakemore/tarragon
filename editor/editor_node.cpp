@@ -6149,6 +6149,7 @@ void EditorNode::progress_add_task(const String &p_task, const String &p_label, 
 }
 
 bool EditorNode::progress_task_step(const String &p_task, const String &p_state, int p_step, bool p_force_refresh) {
+	NeoInputsHeld inputs_held; // neo: this can run a whole frame in the middle of an import.
 	if (!singleton) {
 		return false;
 	} else if (singleton->cmdline_mode) {

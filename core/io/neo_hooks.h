@@ -8,9 +8,37 @@
 
 #include "core/error/error_list.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_set.h"
+#include "core/templates/list.h"
+#include "core/templates/safe_refcount.h"
+#include "core/variant/variant.h"
 
 class Object;
 class Resource;
+class ResourceImporter;
+
+// One import of one file, as the store of imports sees it (modules/neo/editor/neo_import_store.h).
+struct NeoImportJob {
+	String source;
+	String base_path; // Outputs start with this.
+	String group_file;
+	ResourceImporter *importer = nullptr;
+	int64_t uid = -1;
+	const HashMap<StringName, Variant> *params = nullptr;
+	const HashSet<StringName> *foreign_params = nullptr; // Added for old files of other formats, and never saved.
+	Variant generator_parameters;
+
+	// What the importer gives back. A restore fills these in.
+	List<String> *variants = nullptr;
+	List<String> *gen_files = nullptr;
+	Variant *metadata = nullptr;
+
+	// Hashes that are known without reading the files again. Empty when they are not.
+	String source_md5;
+	String dest_md5;
+
+	void *trace = nullptr;
+};
 
 // The places where engine code calls into the neo module (modules/neo).
 // Every pointer is null until the module installs it, and a null pointer
@@ -96,6 +124,18 @@ struct NeoHooks {
 	// Called during startup of a game process, with one of the NEO_STAGE_* values.
 	static void (*game_stage)(int p_stage);
 
+	/* The store of imports (modules/neo/editor/neo_import_store.h). Called from any thread. */
+
+	// Puts the outputs of an earlier import with the same inputs in place. False
+	// when there is none, and then nothing has changed.
+	static bool (*import_restore)(NeoImportJob &r_job);
+	// Around the call of the importer, on the same thread.
+	static void (*import_started)(NeoImportJob &r_job);
+	static void (*import_ended)(NeoImportJob &r_job, Error p_error);
+	// The outputs and the .import file are on disk.
+	static void (*import_done)(NeoImportJob &r_job, const Vector<String> &p_outputs);
+	static void (*import_batch_ended)();
+
 	static void report_load_issue(const String &p_file, const char *p_kind, const String &p_where, const String &p_detail) {
 		if (load_issue) {
 			load_issue(p_file, p_kind, p_where, p_detail);
@@ -123,6 +163,50 @@ public:
 	}
 	NeoFileWork(const NeoFileWork &) = delete;
 	NeoFileWork &operator=(const NeoFileWork &) = delete;
+};
+
+// What an import reads besides its source file is noted while it runs, so that its
+// outputs can be used again where all of that is the same.
+struct NeoInputs {
+	enum Kind {
+		FILE_READ,
+		FILE_WRITTEN,
+		FILE_PROBED, // Only whether it exists.
+		RESOURCE_LOADED,
+		RESOURCE_REFERRED, // Its content does not enter the output, only a reference to it.
+		OTHER_IMPORT,
+	};
+	static SafeNumeric<uint32_t> traces; // Imports being traced, on all threads.
+	static void (*path_noted)(Kind p_kind, const String &p_path);
+	static void (*setting_noted)(const StringName &p_name, const Variant &p_value);
+	static void (*held)(bool p_held); // Until released, nothing on this thread is noted.
+
+	_FORCE_INLINE_ static bool is_tracing() { return traces.get() > 0 && path_noted; }
+	_FORCE_INLINE_ static void note(Kind p_kind, const String &p_path) {
+		if (unlikely(is_tracing())) {
+			path_noted(p_kind, p_path);
+		}
+	}
+};
+
+// Nothing is noted while it lives.
+class NeoInputsHeld {
+	bool active;
+
+public:
+	NeoInputsHeld() :
+			active(NeoInputs::is_tracing()) {
+		if (active) {
+			NeoInputs::held(true);
+		}
+	}
+	~NeoInputsHeld() {
+		if (active) {
+			NeoInputs::held(false);
+		}
+	}
+	NeoInputsHeld(const NeoInputsHeld &) = delete;
+	NeoInputsHeld &operator=(const NeoInputsHeld &) = delete;
 };
 
 // What ResourceSaver::save returns when the resource_saving hook refuses.
