@@ -3,6 +3,8 @@ from misc.utility.scons_hints import *
 
 import os
 
+import methods
+
 Import("env")
 Import("env_modules")
 
@@ -17,6 +19,15 @@ env_neo.add_source_files(module_obj, "*.cpp")
 # What runs inside a game process: the gym resource, the run driver, the test runner.
 env_neo.add_source_files(module_obj, "runtime/*.cpp")
 if env.editor_build:
+
+    def make_page(target, source, env):
+        """The page the owner serves, as bytes in the binary."""
+        buffer = methods.get_buffer(str(source[0]))
+        with methods.generated_wrapper(str(target[0])) as file:
+            file.write("inline constexpr int _neo_page_size = %d;\n" % len(buffer))
+            file.write("inline constexpr unsigned char _neo_page[] = {\n\t%s\n};\n" % methods.format_buffer(buffer, 1))
+
+    env.CommandNoCache("editor/neo_page.gen.h", "editor/ui/neo_page.html", env.Run(make_page))
     env_neo.add_source_files(module_obj, "editor/*.cpp")
 env.modules_sources += module_obj
 

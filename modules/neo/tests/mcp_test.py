@@ -199,7 +199,7 @@ def run(neo, engine, project):
     a.send({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": {"_meta": wrong}})
     wrong_version = a.wait(request_id)
     unknown_tool = a.call("no_such_tool")
-    unknown_method = a.request("resources/list")
+    unknown_method = a.request("prompts/list")
     check(
         "2026-07-28: malformed requests are refused as the spec says",
         [

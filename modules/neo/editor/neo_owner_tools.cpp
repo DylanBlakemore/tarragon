@@ -56,6 +56,7 @@ void NeoOwner::_register_tools() {
 			"A move made in a shell or by git is noticed by neo_sync, which reports the references it broke; neo_doctor with fix repairs them. "
 			"No editor window needs focus and no restart is needed after an edit. "
 			"If the engine crashes it is started again by itself and a sync or read is sent to the new process. A file that crashed it is skipped and reported as an error of kind \"crash\" until the file changes. While a result has a \"recovery\" member, the engine crashes on a normal start with this project and runs without tool scripts, plugins and extensions: fix the cause named there first. "
+			"Look at and change game data across many resources or scenes with neo_table and neo_table_set, and import options with neo_import and neo_import_set. neo_ui shows the user a page for the same. "
 			"Run the game with neo_run and tests with neo_test: neither shows a window or takes focus, and several clients can run at once. Paths are res:// paths. Call neo_class_info for the API of an engine class in this exact engine build before guessing a method name.");
 
 	{
@@ -533,6 +534,156 @@ void NeoOwner::_register_tools() {
 		tool.method = anim ? "render.anim" : "render.scene";
 		server.add_tool(tool);
 	}
+
+	/* Tables and import settings */
+
+	const String where_text = "An expression over the columns, for example \"tier >= 2 and not flying\", \"combat.max_range > 10\" or \"title.begins_with('Big')\". name, path, id and type stand for the row's own. Rows that lack a column do not match.";
+	const String columns_text = "Columns to show. A dot follows a reference into the file it leads to: \"combat.max_range\", also through a uid:// or res:// text and to a node of a scene with \"$Body/Arm.position\". Default: every property that at least one row sets.";
+	Dictionary cell_edit = _property("object", "A cell and its new value.");
+	{
+		Dictionary cell;
+		cell["row"] = _property("string", "The row's id.");
+		cell["column"] = _property("string", "The column.");
+		cell["value"] = Dictionary();
+		cell["was"] = Dictionary();
+		cell["reset"] = _property("boolean", "Back to the default, instead of a value.");
+		cell_edit["properties"] = cell;
+	}
+	Dictionary cell_edits = _property("array", "Single cells: {\"row\", \"column\", \"value\"}. With \"was\", the value you read, the request is refused when the cell has another one by now.");
+	cell_edits["items"] = cell_edit;
+	const String values_text = "The same value for every row, by column. JSON values, or text in the engine's notation: 5, true, \"Fire, Ice\" for flags, \"Elite\" for an enum, \"Color(1, 0, 0, 1)\", [1, 2] for a vector, \"res://x.tres\" for a resource, null for none.";
+	const String formulas_text = "An expression for each row, by column: {\"hp\": \"hp * 1.2\"}. The result is stepped as the property's range asks.";
+	auto add_common = [&](Dictionary &r_properties, bool p_edit) {
+		r_properties["where"] = _property("string", where_text);
+		if (p_edit) {
+			r_properties["set"] = _property("object", values_text);
+			r_properties["expr"] = _property("object", formulas_text);
+			r_properties["reset"] = _string_list("Columns to set back to their default.");
+			r_properties["edits"] = cell_edits;
+			r_properties["dry_run"] = _property("boolean", "Check and list the changes, and write nothing.");
+			r_properties["any_range"] = _property("boolean", "Allow numbers outside the property's range and enum.");
+			r_properties["undo"] = _property("string", "Take back an earlier edit, by the \"undo\" id its answer had. Files that changed since are not touched. Give nothing else with it.");
+		} else {
+			r_properties["columns"] = _string_list(columns_text);
+			r_properties["sort"] = _property("string", "Column to sort by. A \"-\" in front sorts downwards.");
+			r_properties["limit"] = _property("integer", "Rows to return. Default: as many as make a readable answer. \"total\" says how many there are.");
+			r_properties["offset"] = _property("integer", "Rows to leave out at the start.");
+		}
+	};
+	{
+		Dictionary properties;
+		properties["class"] = _property("string", "A class_name, an engine class, or the res:// path of a script. Without it the answer lists the classes that have rows, with counts.");
+		properties["in"] = _string_list("Only rows in these folders or files. * and ? are allowed.");
+		properties["rows"] = _string_list("These rows, by id, instead of a class.");
+		properties["inline"] = _property("boolean", "The resources and nodes inside other files instead of whole files. Without it they are shown when the class has no files of its own.");
+		add_common(properties, false);
+
+		NeoServer::Tool tool;
+		tool.name = "neo_table";
+		tool.title = "Many resources or scenes as one table";
+		tool.description = "Sync, then show the resources (.tres) of a class, or the scenes whose root has it, as rows with their exported properties. Use it to compare or look up game data such as enemies, items or sounds, instead of reading the files one by one. "
+						   "Values are filled in where a file leaves them at the default: \"at_default\" names those, \"inherited\" those that come from the scene below. \"columns\" gives each one's type, range, unit, default and enum names. \"unset_columns\" are properties at the default in every row. "
+						   "A reference shows as the path of its file, and a resource inside a file as path::id, which is also its row id.";
+		tool.input_schema = _schema(properties);
+		tool.method = "table";
+		tool.read_only = true;
+		server.add_tool(tool);
+	}
+	{
+		Dictionary properties;
+		properties["class"] = _property("string", "The class whose rows to change, as in neo_table.");
+		properties["in"] = _string_list("Only rows in these folders or files.");
+		properties["rows"] = _string_list("These rows, by id, instead of a class.");
+		properties["inline"] = _property("boolean", "The resources and nodes inside other files.");
+		add_common(properties, true);
+
+		NeoServer::Tool tool;
+		tool.name = "neo_table_set";
+		tool.title = "Change cells of a table";
+		tool.description = "Change properties of many resources or scenes at once. Every value is checked for type, range, enum name and resource class before anything is written, and one bad cell refuses the whole request with a list of \"problems\". "
+						   "Only the lines of the changed values change in the files. A value equal to the default is removed, and [ext_resource] lines follow. A column that follows a reference changes the file it leads to; \"also\" names the other rows that share it. "
+						   "Returns \"changed\" with old and new values, \"files\", \"undo\" to take it back, and the errors of the project afterwards. Rows whose own class lacks the column stay out and are counted in \"without_column\". Without where, set, expr and reset apply to every row of the class: try dry_run first.";
+		tool.input_schema = _schema(properties);
+		tool.method = "table.set";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+	{
+		Dictionary properties;
+		properties["paths"] = _string_list("Imported files or folders. * and ? are allowed. Without paths, rows and importer the answer counts the files of each importer and lists its presets.");
+		properties["importer"] = _property("string", "Only files with this importer: texture, wav, scene, ...");
+		properties["parts"] = _property("string", "Rows are the parts of models instead of files: nodes, meshes, materials or animations, or several with commas. These are the settings of the Advanced Import Settings window.");
+		properties["rows"] = _string_list("These rows, by id.");
+		add_common(properties, false);
+
+		NeoServer::Tool tool;
+		tool.name = "neo_import";
+		tool.title = "Import settings as a table";
+		tool.description = "Sync, then show the import options of textures, sounds, models and other assets as rows, with the type, names and default of each option. Without columns, the options that differ from the default in at least one row.";
+		tool.input_schema = _schema(properties);
+		tool.method = "import";
+		tool.read_only = true;
+		server.add_tool(tool);
+	}
+	{
+		Dictionary properties;
+		properties["paths"] = _string_list("Imported files or folders.");
+		properties["importer"] = _property("string", "Only files with this importer.");
+		properties["parts"] = _property("string", "Change parts of models: nodes, meshes, materials or animations.");
+		properties["rows"] = _string_list("These rows, by id.");
+		properties["preset"] = _property("string", "Set every option to this preset of the importer first.");
+		properties["as"] = _property("string", "Change to this importer first, with its defaults. \"keep\" leaves the file as it is and \"skip\" leaves it out of exports.");
+		add_common(properties, true);
+
+		NeoServer::Tool tool;
+		tool.name = "neo_import_set";
+		tool.title = "Change import settings and import again";
+		tool.description = "Change import options of many assets, or of the nodes, meshes, materials and animations inside models, and import them again before the answer. Works like neo_table_set: all or nothing, checked first, with dry_run and undo. \"failed_imports\" lists assets that did not import with the new settings.";
+		tool.input_schema = _schema(properties);
+		tool.method = "import.set";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	/* The page */
+
+	{
+		Dictionary properties;
+		properties["view"] = _property("string", "tables, imports, pictures, runs or problems. Default tables.");
+		properties["class"] = _property("string", "For tables: the class to show.");
+		properties["where"] = _property("string", "For tables and imports: the filter to start with.");
+		properties["importer"] = _property("string", "For imports: the importer to show.");
+		properties["path"] = _property("string", "For pictures: the scene or model to draw. For imports: the folder.");
+		properties["animations"] = _property("boolean", "For pictures: draw its animations.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_ui";
+		tool.title = "Show the project page to the user";
+		tool.description = "Show the user a page where they can look at and edit tables of game data and import settings, see scenes and animations drawn, play sounds, start and stop runs and read the project's errors. Call it when the user wants to see or change such things themselves. For your own work use the other tools.";
+		tool.input_schema = _schema(properties);
+		tool.method = "ui";
+		tool.read_only = true;
+		tool.meta = _page_meta(false);
+		server.add_tool(tool);
+	}
+	{
+		Dictionary properties;
+		properties["path"] = _property("string", "The file.");
+		properties["width"] = _property("integer", "Scale a picture down to this width.");
+		properties["offset"] = _property("integer", "Where to go on.");
+		properties["piece"] = _property("integer", "Bytes in one answer.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_ui_file";
+		tool.title = "Picture or sound for the page";
+		tool.description = "For the page of neo_ui only: a picture or sound as base64.";
+		tool.input_schema = _schema(properties, { "path" });
+		tool.method = "ui.file";
+		tool.read_only = true;
+		tool.meta = _page_meta(true);
+		server.add_tool(tool);
+	}
+	_register_page();
 
 	{
 		NeoServer::Tool tool;

@@ -57,6 +57,11 @@ void NeoServer::add_tool(const Tool &p_tool) {
 	tools.push_back(p_tool);
 }
 
+void NeoServer::set_page(const Page &p_page) {
+	MutexLock lock(mutex);
+	page = p_page;
+}
+
 void NeoServer::set_identity(const String &p_name, const String &p_version, const String &p_instructions) {
 	MutexLock lock(mutex);
 	server_info = Dictionary();
@@ -158,6 +163,10 @@ void NeoServer::_send(uint64_t p_client, const Dictionary &p_message) {
 			text = text.replace(String::chr(c), "\\u" + String::num_int64(c, 16).lpad(4, "0"));
 		}
 	}
+	if (client->http) {
+		_send_http(*client, "200 OK", "application/json", text.utf8());
+		return;
+	}
 	const CharString line = (text + "\n").utf8();
 	const int old_size = client->outbuf.size();
 	client->outbuf.resize(old_size + line.length());
@@ -173,7 +182,33 @@ Dictionary NeoServer::_modern(Dictionary p_result) const {
 	return p_result;
 }
 
+// Clients on the network count from 1.
+static const uint64_t LOCAL_CLIENT = 0;
+
+void NeoServer::call_local(const String &p_method, const Dictionary &p_params, const Callable &p_then) {
+	MutexLock lock(mutex);
+	Request request;
+	request.client = LOCAL_CLIENT;
+	request.id = next_local_call;
+	request.method = p_method;
+	request.params = p_params;
+	local_calls[next_local_call++] = p_then;
+	queue.push_back(request);
+}
+
+void NeoServer::_answer_local(const Variant &p_id, const Variant &p_result) {
+	const int64_t id = p_id;
+	if (const Callable *then = local_calls.getptr(id)) {
+		then->call_deferred(p_result); // The mutex is held here.
+		local_calls.erase(id);
+	}
+}
+
 void NeoServer::_reply(uint64_t p_client, const Variant &p_id, const Variant &p_result, int p_exit_code) {
+	if (p_client == LOCAL_CLIENT) {
+		_answer_local(p_id, p_result);
+		return;
+	}
 	Client *client = clients.getptr(p_client);
 	if (!client) {
 		return;
@@ -216,6 +251,13 @@ void NeoServer::_reply(uint64_t p_client, const Variant &p_id, const Variant &p_
 }
 
 void NeoServer::_reply_error(uint64_t p_client, const Variant &p_id, int p_code, const String &p_message, int p_exit_code, const Variant &p_data) {
+	if (p_client == LOCAL_CLIENT) {
+		Dictionary refusal;
+		refusal["ok"] = false;
+		refusal["message"] = p_message;
+		_answer_local(p_id, refusal);
+		return;
+	}
 	Client *client = clients.getptr(p_client);
 	if (!client) {
 		return;
@@ -328,7 +370,119 @@ Dictionary NeoServer::_tool_to_dict(const Tool &p_tool) const {
 	tool["description"] = p_tool.description;
 	tool["inputSchema"] = p_tool.input_schema;
 	tool["annotations"] = annotations;
+	if (!p_tool.meta.is_empty()) {
+		tool["_meta"] = p_tool.meta;
+	}
 	return tool;
+}
+
+Dictionary NeoServer::_capabilities() const {
+	Dictionary capabilities;
+	capabilities["tools"] = Dictionary();
+	if (!page.uri.is_empty()) {
+		capabilities["resources"] = Dictionary();
+	}
+	return capabilities;
+}
+
+/* Browsers */
+
+void NeoServer::_send_http(Client &p_client, const String &p_status, const String &p_type, const CharString &p_body) {
+	// The page has everything in itself and talks to this server alone.
+	const CharString head = vformat("HTTP/1.1 %s\r\n"
+									"Content-Type: %s; charset=utf-8\r\n"
+									"Content-Length: %d\r\n"
+									"Connection: close\r\n"
+									"Cache-Control: no-store\r\n"
+									"X-Content-Type-Options: nosniff\r\n"
+									"Referrer-Policy: no-referrer\r\n"
+									"Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+									"\r\n",
+			p_status, p_type, p_body.length())
+									.utf8();
+	const int old_size = p_client.outbuf.size();
+	p_client.outbuf.resize(old_size + head.length() + p_body.length());
+	memcpy(p_client.outbuf.ptrw() + old_size, head.get_data(), head.length());
+	memcpy(p_client.outbuf.ptrw() + old_size + head.length(), p_body.get_data(), p_body.length());
+	p_client.http_done = true;
+	_flush(p_client);
+}
+
+void NeoServer::_handle_http(uint64_t p_client, Client &p_state) {
+	if (p_state.http_done || p_state.authed) {
+		return; // Answered, or waiting for the main thread.
+	}
+	const int size = p_state.inbuf.size();
+	int body = -1;
+	for (int i = 0; i + 3 < size; i++) {
+		if (p_state.inbuf[i] == '\r' && p_state.inbuf[i + 1] == '\n' && p_state.inbuf[i + 2] == '\r' && p_state.inbuf[i + 3] == '\n') {
+			body = i + 4;
+			break;
+		}
+	}
+	if (body < 0) {
+		if (size > 64 * 1024) {
+			_send_http(p_state, "431 Request Header Fields Too Large", "text/plain", CharString());
+		}
+		return;
+	}
+	const Vector<String> lines = String::utf8((const char *)p_state.inbuf.ptr(), body).split("\r\n", false);
+	HashMap<String, String> headers;
+	for (int i = 1; i < lines.size(); i++) {
+		const int colon = lines[i].find_char(':');
+		if (colon > 0) {
+			headers[lines[i].left(colon).strip_edges().to_lower()] = lines[i].substr(colon + 1).strip_edges();
+		}
+	}
+	const Vector<String> first = lines.is_empty() ? Vector<String>() : lines[0].split(" ");
+	const String method = first.size() > 1 ? first[0] : String();
+	const String path = first.size() > 1 ? first[1].get_slicec('?', 0) : String();
+
+	// A page of another site can make a browser send requests here. It cannot make
+	// it leave out where they come from. The host is checked as well, since a name
+	// of theirs can be made to lead to this machine.
+	const String host = headers.has("host") ? headers["host"] : String();
+	const String port = itos(server->get_local_port());
+	const bool own_host = host == "127.0.0.1:" + port || host == "localhost:" + port;
+	const bool own_origin = !headers.has("origin") || headers["origin"] == "http://" + host;
+	if (!own_host || !own_origin) {
+		_send_http(p_state, "403 Forbidden", "text/plain", CharString());
+		return;
+	}
+	if (method == "GET" && path == "/" && !page.text.is_empty()) {
+		_send_http(p_state, "200 OK", "text/html", page.text.utf8());
+		return;
+	}
+	if (method != "POST" || path != "/rpc") {
+		_send_http(p_state, "404 Not Found", "text/plain", CharString());
+		return;
+	}
+	if (!headers.has("x-neo-token") || headers["x-neo-token"] != token || !headers.has("content-type") || !headers["content-type"].begins_with("application/json")) {
+		_send_http(p_state, "401 Unauthorized", "application/json", String("{\"error\":{\"message\":\"This page belongs to an engine process that is gone. Run neo ui again.\"}}").utf8());
+		return;
+	}
+	const int64_t length = headers.has("content-length") ? headers["content-length"].to_int() : -1;
+	if (length < 0 || length > MAX_LINE_BYTES) {
+		_send_http(p_state, "411 Length Required", "text/plain", CharString());
+		return;
+	}
+	if (size - body < length) {
+		return; // More is on its way.
+	}
+	JSON json;
+	if (json.parse(String::utf8((const char *)p_state.inbuf.ptr() + body, length)) != OK || json.get_data().get_type() != Variant::DICTIONARY) {
+		_send_http(p_state, "400 Bad Request", "text/plain", CharString());
+		return;
+	}
+	const Dictionary message = json.get_data();
+	if (!message.has("id") || (String(message.get("method", "")) != "tools/call" && String(message.get("method", "")) != "tools/list")) {
+		_send_http(p_state, "400 Bad Request", "text/plain", CharString());
+		return;
+	}
+	p_state.authed = true;
+	p_state.mcp = true;
+	p_state.mcp_legacy = true; // Answers in the plain form.
+	_handle_mcp(p_client, p_state, message, true);
 }
 
 void NeoServer::_handle_mcp(uint64_t p_client, Client &p_state, const Dictionary &p_message, bool p_has_id) {
@@ -361,12 +515,9 @@ void NeoServer::_handle_mcp(uint64_t p_client, Client &p_state, const Dictionary
 				version = requested;
 			}
 		}
-		Dictionary capabilities;
-		capabilities["tools"] = Dictionary();
-
 		Dictionary result;
 		result["protocolVersion"] = version;
-		result["capabilities"] = capabilities;
+		result["capabilities"] = _capabilities();
 		result["serverInfo"] = server_info;
 		result["instructions"] = instructions;
 		_reply(p_client, id, result, EXIT_OK);
@@ -401,12 +552,9 @@ void NeoServer::_handle_mcp(uint64_t p_client, Client &p_state, const Dictionary
 		for (const char *known : MCP_LEGACY) {
 			supported.push_back(known);
 		}
-		Dictionary capabilities;
-		capabilities["tools"] = Dictionary();
-
 		Dictionary result;
 		result["supportedVersions"] = supported;
-		result["capabilities"] = capabilities;
+		result["capabilities"] = _capabilities();
 		result["instructions"] = instructions;
 		result["ttlMs"] = MCP_LIST_TTL_MSEC;
 		result["cacheScope"] = "public";
@@ -420,6 +568,37 @@ void NeoServer::_handle_mcp(uint64_t p_client, Client &p_state, const Dictionary
 		}
 		Dictionary result;
 		result["tools"] = list;
+		if (modern) {
+			result["ttlMs"] = MCP_LIST_TTL_MSEC;
+			result["cacheScope"] = "public";
+			result = _modern(result);
+		}
+		_reply(p_client, id, result, EXIT_OK);
+	} else if (!page.uri.is_empty() && (method == "resources/list" || method == "resources/templates/list" || method == "resources/read")) {
+		Dictionary item;
+		item["uri"] = page.uri;
+		item["mimeType"] = "text/html;profile=mcp-app";
+		Dictionary result;
+		if (method == "resources/read") {
+			const String uri = params.get("uri", "");
+			if (uri != page.uri) {
+				_reply_error(p_client, id, RPC_INVALID_PARAMS, vformat("Resource not found: %s", uri), EXIT_USAGE);
+				return;
+			}
+			item["text"] = page.text;
+			item["_meta"] = page.meta;
+			Array contents;
+			contents.push_back(item);
+			result["contents"] = contents;
+		} else {
+			Array list;
+			if (method == "resources/list") {
+				item["name"] = page.name;
+				item["description"] = page.description;
+				list.push_back(item);
+			}
+			result[method == "resources/list" ? "resources" : "resourceTemplates"] = list;
+		}
 		if (modern) {
 			result["ttlMs"] = MCP_LIST_TTL_MSEC;
 			result["cacheScope"] = "public";
@@ -571,6 +750,22 @@ void NeoServer::_poll_io() {
 		}
 		if (broken) {
 			closed.push_back(E.key);
+			continue;
+		}
+
+		if (client.http && client.http_done) {
+			if (client.outbuf.is_empty()) {
+				client.peer->disconnect_from_host();
+				closed.push_back(E.key);
+			}
+			continue;
+		}
+		if (!client.authed && !client.http && client.inbuf.size() >= 5) {
+			const String start = String::utf8((const char *)client.inbuf.ptr(), 5);
+			client.http = start.begins_with("GET /") || start == "POST " || start == "HEAD " || start == "OPTIO" || start.begins_with("PUT /");
+		}
+		if (client.http) {
+			_handle_http(E.key, client);
 			continue;
 		}
 

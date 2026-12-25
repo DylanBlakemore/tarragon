@@ -212,16 +212,17 @@ bool NeoOwner::_apply_rewrite(const Rewrite &p_rewrite, Vector<Written> &r_writt
 		if (item.after == item.before) {
 			continue;
 		}
-		const Error err = NeoIndex::write_text(item.path, item.after, item.bom);
-		if (err != OK) {
-			r_error = vformat("%s could not be written (error %d).", item.path, int(err));
-			return false;
-		}
+		// Listed first: a write that fails may have emptied the file.
 		Written written;
 		written.path = item.path;
 		written.text = item.before;
 		written.bom = item.bom;
 		r_written.push_back(written);
+		const Error err = NeoIndex::write_text(item.path, item.after, item.bom);
+		if (err != OK) {
+			r_error = vformat("%s could not be written (error %d).", item.path, int(err));
+			return false;
+		}
 		index.invalidate(item.path);
 		_mark_dirty(item.path);
 		if (item.path == NeoGuard::config_path(NeoGuard::CONFIG_PROJECT)) {
@@ -665,6 +666,14 @@ Dictionary NeoOwner::_run_operation(PendingSync &r_sync) {
 		result = _op_test(r_sync);
 	} else if (r_sync.op == "render.anim" || r_sync.op == "render.scene") {
 		result = _op_render(r_sync, r_sync.op == "render.anim");
+	} else if (r_sync.op == "table") {
+		result = _op_table(r_sync.op_params);
+	} else if (r_sync.op == "table.set") {
+		result = _op_table_set(r_sync.op_params, wrote);
+	} else if (r_sync.op == "import") {
+		result = _op_import(r_sync.op_params);
+	} else if (r_sync.op == "import.set") {
+		result = _op_import_set(r_sync.op_params, wrote);
 	} else if (r_sync.op == "gym.list") {
 		result = _op_gym_list();
 	} else if (r_sync.op == "play.verbs") {

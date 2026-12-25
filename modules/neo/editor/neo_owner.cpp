@@ -6,6 +6,8 @@
 
 #include "neo_owner.h"
 
+#include "neo_tables_dock.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
@@ -20,6 +22,7 @@
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/variant/variant_parser.h"
+#include "editor/docks/editor_dock_manager.h"
 #include "editor/docks/filesystem_dock.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
@@ -91,6 +94,14 @@ NeoOwner::NeoOwner() {
 	if (role != ROLE_TOOL) {
 		_start_serving();
 	}
+	if (role == ROLE_GUI) {
+		tables_dock = memnew(NeoTablesDock(this));
+		EditorDockManager::get_singleton()->add_dock(tables_dock);
+	}
+}
+
+void NeoOwner::call_local(const String &p_method, const Dictionary &p_params, const Callable &p_then) {
+	server.call_local(p_method, p_params, p_then);
 }
 
 NeoOwner::~NeoOwner() {
@@ -594,6 +605,7 @@ void NeoOwner::_on_resources_reimported(const Vector<String> &p_resources) {
 			continue;
 		}
 		_journal("imported", path);
+		file_changes++;
 		reload_resources.insert(path); // For the runs that are live.
 		const String sidecar = path + ".import";
 		if (FileAccess::exists(sidecar)) {
@@ -618,12 +630,18 @@ void NeoOwner::_finish_scan() {
 		}
 	}
 
+	bool only_plain = !inflight_paths.is_empty();
+	for (const String &path : inflight_paths) {
+		only_plain = only_plain && (DirAccess::exists(path) || _is_plain_write(path));
+	}
+
 	HashSet<String> changed_resources;
 	for (const String &path : inflight_paths) {
 		const bool exists = FileAccess::exists(path) || DirAccess::exists(path);
 		// A folder is reported as changed whenever a file in it is, which says nothing.
 		if (!DirAccess::exists(path)) {
 			_journal(exists ? "changed" : "removed", path);
+			file_changes++;
 		}
 
 		if (!_language_for(path)) {
@@ -648,7 +666,7 @@ void NeoOwner::_finish_scan() {
 		}
 		_queue_validation(path);
 	}
-	_after_scan_stage2();
+	_after_scan_stage2(only_plain);
 	_after_scan_stage3();
 	_after_scan_stage4();
 	_after_scan_recovery();
@@ -661,13 +679,13 @@ void NeoOwner::_finish_scan() {
 		changed_scripts.erase(path);
 	}
 	lost_paths.clear();
-	if (!changed_resources.is_empty()) {
+	if (!changed_resources.is_empty() && !only_plain) {
 		_queue_scripts_preloading(changed_resources);
 	}
 
 	// A fix in one script can clear an error reported in another.
 	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
-		if (!E.value.is_empty()) {
+		if (!only_plain && !E.value.is_empty()) {
 			_queue_validation(E.key);
 		}
 	}
@@ -940,12 +958,18 @@ void NeoOwner::_collect_scripts(EditorFileSystemDirectory *p_dir, Vector<String>
 	}
 }
 
+// Whether a file is told not to be imported ("keep", "skip").
+bool NeoOwner::_is_kept(const String &p_path) {
+	const String text = FileAccess::exists(p_path + ".import") ? FileAccess::get_file_as_string(p_path + ".import") : String();
+	return text.contains("importer=\"keep\"") || text.contains("importer=\"skip\"");
+}
+
 void NeoOwner::_collect_invalid_imports(EditorFileSystemDirectory *p_dir, Array &r_paths) const {
 	if (!p_dir) {
 		return;
 	}
 	for (int i = 0; i < p_dir->get_file_count(); i++) {
-		if (!p_dir->get_file_import_is_valid(i)) {
+		if (!p_dir->get_file_import_is_valid(i) && !_is_kept(p_dir->get_file_path(i))) {
 			r_paths.push_back(p_dir->get_file_path(i));
 		}
 	}
@@ -1076,6 +1100,9 @@ void NeoOwner::_complete_syncs() {
 					result["imported"] = state["imported"];
 					result["classes"] = state["classes"];
 					result["cursor"] = state["cursor"];
+					if (sync.op == "table.set" || sync.op == "import.set") {
+						_finish_edit(result);
+					}
 				} else {
 					result["cursor"] = next_seq - 1;
 				}
@@ -1570,8 +1597,13 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		_request_sync(p_request, false);
 	} else if (method == "check") {
 		_request_sync(p_request, true);
-	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs") {
+	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs" || method == "table" || method == "table.set" || method == "import" || method == "import.set") {
 		_request_sync(p_request, false);
+	} else if (method == "ui") {
+		_ui_command(p_request);
+	} else if (method == "ui.file") {
+		const NeoCrash::Command command(p_request.client, p_request.id, method);
+		_ui_file_command(p_request);
 	} else if (method == "diff") {
 		_diff_command(p_request);
 	} else if (method.begins_with("run.")) {
@@ -1585,6 +1617,11 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 	} else if (method.begins_with("scene.")) {
 		const NeoCrash::Command command(p_request.client, p_request.id, method);
 		_scene_command(p_request);
+	} else if (method == "debug.tables") {
+		Dictionary result;
+		result["ok"] = false;
+		result["message"] = "Only the editor window has the Tables screen.";
+		server.reply_plain(p_request.client, p_request.id, tables_dock ? tables_dock->drive(p_request.params) : result);
 	} else if (method == "debug.dialog") {
 		_debug_command(p_request);
 	} else if (method == "resource.read") {
@@ -1627,7 +1664,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, gym.list, test, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 
@@ -1669,6 +1706,9 @@ void NeoOwner::_notification(int p_what) {
 				_process_recovery();
 				if (!restart_expected) {
 					_complete_syncs();
+				}
+				if (tables_dock) {
+					tables_dock->follow(file_changes);
 				}
 			}
 

@@ -12,6 +12,7 @@
 #include "neo_project_lock.h"
 #include "neo_script_check.h"
 #include "neo_server.h"
+#include "neo_table.h"
 #include "neo_watcher.h"
 
 #include "core/error/error_macros.h"
@@ -21,6 +22,8 @@
 
 class ConfirmationDialog;
 class EditorFileSystemDirectory;
+class NeoRows;
+class NeoTablesDock;
 class Node;
 class ScriptLanguage;
 
@@ -183,9 +186,15 @@ class NeoOwner : public EditorPlugin {
 
 	List<String> resource_queue;
 	HashSet<String> resource_queued;
+	List<Ref<Resource>> resources_held; // The last files checked, see _process_resources().
 	HashMap<String, ResourceState> resource_states;
 	// Files the owner wrote itself while formatting. Their watcher events are not changes.
 	HashMap<String, String> own_writes;
+	// Files in which a table edit changed plain values and nothing else, with the
+	// checksum it left. The sync before the edit checked them, and each value was
+	// checked against its class, so they and what refers to them are not checked again.
+	HashMap<String, String> plain_writes;
+	bool _is_plain_write(const String &p_path);
 	bool config_dirty[NeoGuard::CONFIG_MAX] = {};
 	bool follow_disk_requested = false;
 	Vector<String> changed_scenes; // Scenes a scan found changed and that still need applying.
@@ -201,7 +210,7 @@ class NeoOwner : public EditorPlugin {
 	bool _write_canonical(const String &p_path, const ResourceReport &p_report, String &r_error);
 	void _check_resource(const String &p_path);
 	void _process_resources();
-	void _after_scan_stage2();
+	void _after_scan_stage2(bool p_only_plain);
 	bool _is_own_write(const String &p_path);
 	void _apply_disk_change(const String &p_path);
 	void _follow_disk();
@@ -393,6 +402,63 @@ class NeoOwner : public EditorPlugin {
 	static String _client_name(const Dictionary &p_params, uint64_t p_client, bool p_mcp);
 	static Array _log_tail(const String &p_path, int p_lines);
 
+	/* Stage 6: tables and import settings (neo_owner_table.cpp, neo_owner_import.cpp) */
+
+	// What an edit wrote, so that it can be taken back byte for byte.
+	struct UndoSet {
+		struct File {
+			String path;
+			String before;
+			bool bom = false;
+			String after_md5; // The file as the edit left it. Another content is not undone.
+		};
+		String id;
+		bool plain = false; // See plain_writes.
+		Vector<File> files;
+	};
+	// What the root node of a scene says about its class.
+	struct SceneType {
+		String md5;
+		StringName type;
+		String script;
+		String base; // The scene it inherits.
+	};
+	Vector<UndoSet> undo_sets;
+	uint64_t next_undo = 1;
+	HashMap<String, SceneType> scene_types;
+	Dictionary import_parts; // The nodes, meshes, materials and animations of models, by source file.
+
+	SceneType _scene_type(const String &p_path, int p_depth = 0);
+	bool _collect_table(NeoTable &r_table, const Dictionary &p_params, NeoRows &r_rows, Dictionary &r_info, String &r_error);
+	void _table_rows(NeoTable &r_table, const NeoTable::Target &p_target, const PackedStringArray &p_within, bool p_inside, NeoRows &r_rows, Dictionary &r_skipped);
+	Dictionary _table_list(const PackedStringArray &p_within);
+	Dictionary _op_table(const Dictionary &p_params);
+	Dictionary _op_table_set(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_import(const Dictionary &p_params);
+	Dictionary _op_import_set(const Dictionary &p_params, bool &r_wrote);
+	Dictionary _op_undo(const String &p_id, bool &r_wrote);
+	bool _write_edit(Rewrite &r_rewrite, Dictionary &r_answer, bool p_dry_run, bool &r_wrote, bool p_plain = false);
+	void _finish_edit(Dictionary &r_answer);
+	bool _import_rows(const Dictionary &p_params, NeoRows &r_rows, Dictionary &r_info, String &r_error);
+	Array _parts_of(const String &p_path, const String &p_stamp, const HashMap<StringName, Variant> &p_options);
+
+	/* The page (neo_owner_ui.cpp) */
+
+	// A picture or sound the page is reading piece by piece.
+	struct PageFile {
+		String key;
+		String mime;
+		Vector<uint8_t> bytes;
+	};
+	Vector<PageFile> page_files;
+	NeoTablesDock *tables_dock = nullptr; // In the editor window.
+	uint64_t file_changes = 0;
+
+	void _register_page();
+	static Dictionary _page_meta(bool p_only_page);
+	void _ui_command(const NeoServer::Request &p_request);
+	void _ui_file_command(const NeoServer::Request &p_request);
+
 	/* Stage 4c: crashes and recovery mode (neo_owner_recovery.cpp) */
 
 	bool recovery = false;
@@ -456,6 +522,7 @@ class NeoOwner : public EditorPlugin {
 	void _find_unreported_scripts();
 	void _validate(const String &p_path);
 	void _collect_scripts(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const;
+	static bool _is_kept(const String &p_path);
 	void _collect_invalid_imports(EditorFileSystemDirectory *p_dir, Array &r_paths) const;
 	int _count_files(EditorFileSystemDirectory *p_dir) const;
 
@@ -485,6 +552,9 @@ protected:
 
 public:
 	virtual String get_plugin_name() const override { return "Neo"; }
+
+	// The same as a request over the port, for the editor's own screens.
+	void call_local(const String &p_method, const Dictionary &p_params, const Callable &p_then);
 
 	NeoOwner();
 	~NeoOwner();

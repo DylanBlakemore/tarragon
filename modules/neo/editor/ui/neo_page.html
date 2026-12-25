@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<!--
+  The neo page: tables, import settings, pictures, runs and problems of one project.
+
+  It runs in two places. An MCP client shows it in the conversation (MCP Apps,
+  revision 2026-01-26) and passes its tool calls on. A browser gets it from the
+  owner's loopback port and calls the same tools there ("neo ui").
+  It has no outside parts: everything it shows comes from tool calls.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>neo</title>
+<style>
+:root {
+	--bg: var(--color-background-primary, #ffffff);
+	--panel: var(--color-background-secondary, #f4f5f7);
+	--text: var(--color-text-primary, #1c2128);
+	--dim: var(--color-text-secondary, #67707b);
+	--line: var(--color-border-primary, #d8dce1);
+	--accent: #2f6fdb;
+	--accent-text: #ffffff;
+	--bad: #c0392b;
+	--good: #23824a;
+	--mark: rgba(47, 111, 219, 0.13);
+	--font: var(--font-sans, system-ui, "Segoe UI", sans-serif);
+	--mono: var(--font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+	color-scheme: light;
+}
+:root[data-theme="dark"] {
+	--bg: var(--color-background-primary, #1b1e23);
+	--panel: var(--color-background-secondary, #24282e);
+	--text: var(--color-text-primary, #e4e7eb);
+	--dim: var(--color-text-secondary, #98a1ac);
+	--line: var(--color-border-primary, #3a4048);
+	--accent: #6ea0f2;
+	--accent-text: #10151c;
+	--bad: #f0857a;
+	--good: #6cc893;
+	--mark: rgba(110, 160, 242, 0.18);
+	color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 13px/1.45 var(--font); color: var(--text); background: var(--bg); display: flex; flex-direction: column; }
+body.inline { height: 620px; }
+header { display: flex; align-items: center; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); flex: none; overflow-x: auto; }
+header .project { font-weight: 600; margin-right: 12px; white-space: nowrap; }
+header .space { flex: 1; }
+nav { display: flex; }
+nav button { border: 0; background: none; border-radius: 0; padding: 10px 10px 8px; border-bottom: 2px solid transparent; color: var(--dim); white-space: nowrap; }
+nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+button, select, input, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; }
+button { cursor: pointer; background: var(--panel); }
+button:hover { border-color: var(--dim); }
+button.main { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+button.small { padding: 1px 6px; font-size: 12px; }
+button:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select { max-width: 280px; }
+label { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+section { flex: 1; min-height: 0; display: none; flex-direction: column; }
+section.shown { display: flex; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.bar input.wide { flex: 1; min-width: 170px; font-family: var(--mono); }
+.note { color: var(--dim); }
+.bad { color: var(--bad); }
+.good { color: var(--good); }
+.scroll { flex: 1; min-height: 0; overflow: auto; }
+.pad { padding: 10px; }
+table { border-collapse: separate; border-spacing: 0; }
+th, td { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 3px 8px; text-align: left; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+th { position: sticky; top: 0; background: var(--panel); z-index: 2; font-weight: 600; cursor: pointer; user-select: none; }
+th small { font-weight: 400; color: var(--dim); }
+th:first-child, td:first-child { position: sticky; left: 0; background: var(--panel); z-index: 1; max-width: 260px; }
+th:first-child { z-index: 3; }
+td { height: 27px; }
+td.number { text-align: right; font-variant-numeric: tabular-nums; }
+td.default { color: var(--dim); }
+td.none { background: var(--panel); }
+td.editable { cursor: text; }
+td.editable:hover { background: var(--mark); }
+td.edited { box-shadow: inset 2px 0 0 var(--accent); }
+td.editing { padding: 0; overflow: visible; }
+td.editing input, td.editing select, td.editing textarea { width: 100%; min-width: 110px; border: 2px solid var(--accent); border-radius: 0; }
+td.editing textarea { min-width: 260px; min-height: 90px; font-family: var(--mono); }
+.swatch { display: inline-block; width: 12px; height: 12px; border: 1px solid var(--line); vertical-align: -2px; margin-right: 5px; }
+.thumb { height: 40px; max-width: 64px; object-fit: contain; vertical-align: middle; margin-right: 6px; image-rendering: pixelated; }
+.thumb:not([src]) { width: 40px; visibility: hidden; }
+.pictures img { max-width: 100%; max-height: 82vh; display: block; margin: 8px 0; border: 1px solid var(--line); }
+.item { border-bottom: 1px solid var(--line); padding: 7px 10px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.item .grow { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+h2 { font-size: 12px; margin: 0; padding: 10px 10px 4px; color: var(--dim); font-weight: 600; }
+code { font-family: var(--mono); font-size: 12px; }
+#toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 7px 12px; border-radius: 6px; display: none; gap: 10px; align-items: center; max-width: 92vw; z-index: 20; white-space: pre-wrap; }
+#toast.shown { display: flex; }
+#toast button { background: none; color: inherit; border-color: currentColor; }
+</style>
+</head>
+<body>
+<header>
+	<span class="project" id="project">neo</span>
+	<nav role="tablist" id="tabs"></nav>
+	<span class="space"></span>
+	<span class="note" id="busy" role="status"></span>
+	<button class="small" id="expand" hidden>Full screen</button>
+</header>
+<main>
+	<section id="tables"></section>
+	<section id="imports"></section>
+	<section id="pictures"></section>
+	<section id="runs"></section>
+	<section id="problems"></section>
+</main>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+
+/* Elements. All text goes through textContent, so nothing in a project is markup. */
+
+function make(tag, attributes, ...children) {
+	const element = document.createElement(tag);
+	for (const [name, value] of Object.entries(attributes || {})) {
+		if (name.startsWith("on")) {
+			element.addEventListener(name.slice(2), value);
+		} else if (name === "class") {
+			element.className = value;
+		} else if (value === true) {
+			element.setAttribute(name, "");
+		} else if (value !== false && value !== undefined && value !== null) {
+			element.setAttribute(name, value);
+		}
+	}
+	for (const child of children.flat()) {
+		if (child !== null && child !== undefined) {
+			element.append(child);
+		}
+	}
+	return element;
+}
+const byId = (id) => document.getElementById(id);
+
+/* Talking to the owner */
+
+const inHost = window.parent !== window;
+let hostReady = null;
+let hostCapabilities = {};
+const waiting = new Map();
+let nextId = 1;
+let token = "";
+
+function post(message) {
+	window.parent.postMessage(Object.assign({ jsonrpc: "2.0" }, message), "*");
+}
+function ask(method, params) {
+	const id = nextId++;
+	return new Promise((resolve, reject) => {
+		waiting.set(id, { resolve, reject });
+		post({ id, method, params: params || {} });
+	});
+}
+
+window.addEventListener("message", (event) => {
+	const message = event.data;
+	if (!inHost || event.source !== window.parent || !message || message.jsonrpc !== "2.0") {
+		return;
+	}
+	if (message.id !== undefined && !message.method) {
+		const entry = waiting.get(message.id);
+		waiting.delete(message.id);
+		if (entry) {
+			message.error ? entry.reject(new Error(message.error.message || "The client refused.")) : entry.resolve(message.result);
+		}
+	} else if (message.method === "ui/resource-teardown") {
+		post({ id: message.id, result: {} });
+	} else if (message.method === "ping") {
+		post({ id: message.id, result: {} });
+	} else if (message.method === "ui/notifications/tool-input") {
+		open((message.params || {}).arguments || {});
+	} else if (message.method === "ui/notifications/host-context-changed") {
+		applyContext(message.params || {});
+	}
+});
+
+function applyContext(context) {
+	if (context.theme) {
+		document.documentElement.dataset.theme = context.theme;
+	}
+	const variables = (context.styles || {}).variables || {};
+	for (const [name, value] of Object.entries(variables)) {
+		if (name.startsWith("--") && typeof value === "string") {
+			document.documentElement.style.setProperty(name, value);
+		}
+	}
+	if (context.displayMode) {
+		document.body.classList.toggle("inline", context.displayMode === "inline");
+	}
+	if (context.availableDisplayModes) {
+		byId("expand").hidden = !context.availableDisplayModes.includes("fullscreen") || context.displayMode === "fullscreen";
+	}
+	reportSize();
+}
+function reportSize() {
+	if (inHost) {
+		post({ method: "ui/notifications/size-changed", params: { width: document.body.scrollWidth, height: 620 } });
+	}
+}
+
+async function connect() {
+	const dark = window.matchMedia("(prefers-color-scheme: dark)");
+	document.documentElement.dataset.theme = dark.matches ? "dark" : "light";
+	if (inHost) {
+		document.body.classList.add("inline");
+		const answer = await ask("ui/initialize", {
+			appInfo: { name: "neogodot", version: "1" },
+			appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+			protocolVersion: "2026-01-26",
+		});
+		hostCapabilities = answer.hostCapabilities || {};
+		applyContext(answer.hostContext || {});
+		post({ method: "ui/notifications/initialized", params: {} });
+		return;
+	}
+	dark.addEventListener("change", () => { document.documentElement.dataset.theme = dark.matches ? "dark" : "light"; });
+	// The token comes after the "#", which a browser does not send. It leaves the
+	// address at once so that it is not in a bookmark or a screenshot.
+	if (location.hash.length > 1) {
+		sessionStorage.setItem("neo-token", location.hash.slice(1));
+		history.replaceState(null, "", location.pathname);
+	}
+	token = sessionStorage.getItem("neo-token") || "";
+	if (!token) {
+		throw new Error("Open this page with \"neo ui\": the address needs the key of the engine process.");
+	}
+}
+
+async function request(name, args) {
+	let result;
+	if (inHost) {
+		await hostReady;
+		result = await ask("tools/call", { name, arguments: args || {} });
+	} else {
+		let answer;
+		try {
+			answer = await fetch("/rpc", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "X-Neo-Token": token },
+				body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name, arguments: args || {} } }),
+			});
+		} catch (error) {
+			throw new Error("The engine process does not answer. It may have been stopped or replaced: run \"neo ui\" again.");
+		}
+		const message = await answer.json().catch(() => ({ error: { message: "HTTP " + answer.status } }));
+		if (message.error) {
+			throw new Error(message.error.message);
+		}
+		result = message.result;
+	}
+	// Some clients pass on only the text.
+	const text = ((result.content || []).find((block) => block.type === "text") || {}).text;
+	if (result.isError) {
+		throw new Error(text || "The call failed.");
+	}
+	return result.structuredContent || JSON.parse(text);
+}
+
+let running = 0;
+async function call(name, args, quiet) {
+	if (!quiet) {
+		running++;
+		byId("busy").textContent = "Working…";
+	}
+	try {
+		return await request(name, args);
+	} finally {
+		if (!quiet && --running === 0) {
+			byId("busy").textContent = "";
+		}
+	}
+}
+
+let toastTimer = 0;
+let asking = false;
+// With question the text is a question, which stays until it is answered.
+function toast(text, action, act, question) {
+	const box = byId("toast");
+	asking = Boolean(question);
+	box.replaceChildren(make("span", {}, text));
+	if (action) {
+		box.append(make("button", { class: "small", onclick: () => { box.classList.remove("shown"); act(); } }, action));
+	}
+	box.classList.add("shown");
+	clearTimeout(toastTimer);
+	if (asking) {
+		box.append(make("button", { class: "small", onclick: () => box.classList.remove("shown") }, "Cancel"));
+	} else {
+		toastTimer = setTimeout(() => box.classList.remove("shown"), action ? 12000 : 6000);
+	}
+}
+function fail(error) {
+	toast(error.message || String(error));
+}
+
+// The model hears what a person changed here, with its next turn.
+const told = [];
+let tellTimer = 0;
+function tell(text) {
+	if (!inHost || !hostCapabilities.updateModelContext) {
+		return;
+	}
+	told.push(text);
+	clearTimeout(tellTimer);
+	tellTimer = setTimeout(() => {
+		ask("ui/update-model-context", { content: [{ type: "text", text: "On the neo page the user did this:\n" + told.slice(-20).join("\n") }] }).catch(() => {});
+	}, 400);
+}
+
+/* Files: pictures and sounds, in pieces */
+
+const files = new Map();
+function dataUrl(path, width) {
+	const key = path + "|" + (width || 0);
+	if (!files.has(key)) {
+		files.set(key, (async () => {
+			let data = "";
+			let offset = 0;
+			let mime = "";
+			do {
+				const piece = await call("neo_ui_file", { path, width: width || 0, offset, piece: inHost ? 24000 : 600000 }, true);
+				data += piece.data;
+				mime = piece.mime;
+				offset = piece.next;
+			} while (offset);
+			return "data:" + mime + ";base64," + data;
+		})());
+		files.get(key).catch(() => files.delete(key));
+		if (files.size > 300) {
+			files.delete(files.keys().next().value);
+		}
+	}
+	return files.get(key);
+}
+// Pictures load when they come into view, two at a time.
+const pictureQueue = [];
+let loading = 0;
+function pump() {
+	while (loading < 2 && pictureQueue.length) {
+		const image = pictureQueue.shift();
+		if (!image.isConnected) {
+			continue;
+		}
+		loading++;
+		dataUrl(image.dataset.path, Number(image.dataset.width)).then((url) => { image.src = url; }).catch(() => image.remove()).finally(() => { loading--; pump(); });
+	}
+}
+const watcher = new IntersectionObserver((entries) => {
+	for (const entry of entries) {
+		if (entry.isIntersecting) {
+			watcher.unobserve(entry.target);
+			pictureQueue.push(entry.target);
+		}
+	}
+	pump();
+});
+function picture(path, width, name) {
+	const image = make("img", { class: name || "", alt: path.split("/").pop(), "data-path": path, "data-width": width });
+	watcher.observe(image);
+	return image;
+}
+
+let player = null;
+async function play(path, button) {
+	if (player) {
+		player.pause();
+		const same = player.dataset.path === path;
+		player = null;
+		if (same) {
+			return;
+		}
+	}
+	button.disabled = true;
+	try {
+		const audio = new Audio(await dataUrl(path));
+		audio.dataset.path = path;
+		player = audio;
+		button.textContent = "■";
+		const done = () => { button.textContent = "▶"; };
+		audio.addEventListener("ended", done);
+		audio.addEventListener("pause", done);
+		await audio.play();
+	} catch (error) {
+		button.textContent = "▶";
+		fail(error);
+	} finally {
+		button.disabled = false;
+	}
+}
+
+/* A table with cells to edit */
+
+const SOUND = /\.(wav|ogg|mp3)$/i;
+const IMAGE = /\.(png|jpe?g|webp|svg|bmp|tga)$/i;
+
+class Grid {
+	// p_source: { list, set, args(), empty }
+	constructor(section, source) {
+		this.source = source;
+		this.data = null;
+		this.sort = "";
+		this.extra = [];
+		this.limit = 0;
+		this.edited = new Set();
+		this.where = make("input", { class: "wide", placeholder: source.hint, "aria-label": "Filter", spellcheck: "false", onkeydown: (event) => { if (event.key === "Enter") { this.load(); } } });
+		this.add = make("select", { "aria-label": "Show another column", onchange: () => { this.extra.push(this.add.value); this.load(); } });
+		this.count = make("span", { class: "note" });
+		this.column = make("select", { "aria-label": "Column to change" });
+		this.value = make("input", { placeholder: "value", "aria-label": "New value", spellcheck: "false" });
+		this.kind = make("select", { "aria-label": "How to change it", onchange: () => { this.value.placeholder = this.kind.value === "expr" ? "hp * 1.2" : "value"; this.value.hidden = this.kind.value === "reset"; } },
+			make("option", { value: "set" }, "to"), make("option", { value: "expr" }, "to the result of"), make("option", { value: "reset" }, "to the default"));
+		this.bulk = make("div", { class: "bar" }, make("span", { class: "note" }, "All rows that match: set"), this.column, this.kind, this.value, make("button", { onclick: () => this.preview() }, "Preview"));
+		this.table = make("table");
+		this.more = make("div", { class: "pad" });
+		section.append(
+			make("div", { class: "bar" }, ...source.controls, this.where, make("button", { class: "main", onclick: () => this.load() }, "Show"), this.add, this.count),
+			this.bulk,
+			make("div", { class: "scroll" }, this.table, this.more));
+		this.bulk.hidden = true;
+		this.add.hidden = true;
+	}
+
+	args() {
+		const args = Object.assign({}, this.source.args());
+		if (this.where.value.trim()) {
+			args.where = this.where.value.trim();
+		}
+		return args;
+	}
+
+	async load() {
+		const args = this.args();
+		if (this.sort) {
+			args.sort = this.sort;
+		}
+		if (this.limit) {
+			args.limit = this.limit;
+		}
+		try {
+			let data = await call(this.source.list, args);
+			if (data.ok && this.extra.length) {
+				args.columns = data.columns.map((column) => column.name).concat(this.extra.filter((name) => !data.columns.some((column) => column.name === name)));
+				const unset = data.unset_columns;
+				data = await call(this.source.list, args);
+				data.unset_columns = (unset || []).filter((name) => !this.extra.includes(name));
+			}
+			if (!data.ok) {
+				throw new Error(data.message);
+			}
+			this.data = data;
+			this.draw();
+		} catch (error) {
+			fail(error);
+		}
+	}
+
+	reset() {
+		this.sort = "";
+		this.extra = [];
+		this.limit = 0;
+		this.where.value = "";
+		this.edited.clear();
+		this.editing = false;
+	}
+
+	draw() {
+		if (this.editing) {
+			this.late = true; // Not under the hands of somebody who types. It follows when the cell closes.
+			return;
+		}
+		this.late = false;
+		const { columns, rows, total } = this.data;
+		if (!rows) {
+			this.table.replaceChildren();
+			this.count.textContent = this.data.note || "";
+			return;
+		}
+		this.count.textContent = (rows.length < total ? rows.length + " of " : "") + total + (total === 1 ? " row" : " rows");
+		this.bulk.hidden = !rows.length;
+		this.column.replaceChildren(...columns.map((column) => make("option", { value: column.name }, column.name)), ...(this.data.unset_columns || []).map((name) => make("option", { value: name }, name)));
+		const unset = this.data.unset_columns || [];
+		this.add.hidden = !unset.length;
+		this.add.replaceChildren(make("option", { value: "" }, "+ column (" + unset.length + " at default)"), ...unset.map((name) => make("option", { value: name }, name)));
+
+		const head = make("tr", {}, make("th", { onclick: () => this.order("name") }, "name", this.arrow("name")), columns.map((column) =>
+			make("th", { title: this.explain(column), onclick: () => this.order(column.name) }, column.name, column.unit ? make("small", {}, " " + column.unit) : null, this.arrow(column.name))));
+		const body = rows.map((row) => {
+			const first = make("td", { title: row.id });
+			const file = row.id.split("::")[0];
+			if (!row.id.includes("::") && IMAGE.test(file)) {
+				first.append(picture(file, 64, "thumb"));
+			} else if (SOUND.test(file)) {
+				const button = make("button", { class: "small", title: "Play", onclick: () => play(file, button) }, "▶");
+				first.append(button, " ");
+			} else if (/\.(tscn|glb|gltf|fbx|blend)$/i.test(file) && !row.id.includes("::")) {
+				first.append(make("button", { class: "small", title: "Draw it", onclick: () => draw(file) }, "◱"), " ");
+			}
+			first.append(row.name);
+			return make("tr", {}, first, columns.map((column) => this.cell(row, column)));
+		});
+		this.table.replaceChildren(make("thead", {}, head), make("tbody", {}, body));
+		this.more.replaceChildren();
+		if (rows.length < total) {
+			this.more.append(make("button", { onclick: () => { this.limit = rows.length + 200; this.load(); } }, "Show more"));
+		}
+		if (!rows.length) {
+			this.more.append(make("span", { class: "note" }, "No rows match."));
+		}
+	}
+
+	arrow(name) {
+		return this.sort === name ? " ↑" : this.sort === "-" + name ? " ↓" : "";
+	}
+	order(name) {
+		this.sort = this.sort === name ? "-" + name : name;
+		this.load();
+	}
+	explain(column) {
+		const parts = [column.type];
+		if (column.min !== undefined) {
+			parts.push("from " + column.min + (column.or_less ? " or less" : "") + " to " + column.max + (column.or_greater ? " or more" : ""));
+		}
+		if (column.default !== undefined) {
+			parts.push("default " + show(column.default, column));
+		}
+		return parts.join(", ");
+	}
+
+	cell(row, column) {
+		const cell = make("td");
+		if (!(column.name in row.values)) {
+			cell.className = "none";
+			cell.title = "This row has no such property.";
+			return cell;
+		}
+		this.fill(cell, row, column);
+		cell.tabIndex = 0;
+		cell.addEventListener("dblclick", () => this.edit(cell, row, column));
+		cell.addEventListener("keydown", (event) => {
+			if (event.target === cell && (event.key === "Enter" || event.key === "F2")) {
+				event.preventDefault();
+				this.edit(cell, row, column);
+			}
+		});
+		return cell;
+	}
+
+	fill(cell, row, column) {
+		const value = row.values[column.name];
+		const isDefault = (row.at_default || []).includes(column.name);
+		const classes = ["editable"];
+		if (isDefault) {
+			classes.push("default");
+		}
+		if (typeof value === "number" && !column.names && !column.flags) {
+			classes.push("number");
+		}
+		if (this.edited.has(row.id + "|" + column.name)) {
+			classes.push("edited");
+		}
+		cell.className = classes.join(" ");
+		const text = show(value, column);
+		cell.title = text + (isDefault ? " (default)" : (row.inherited || []).includes(column.name) ? " (from the scene it inherits)" : "") + "\nDouble-click to edit";
+		cell.replaceChildren();
+		if (typeof value === "boolean") {
+			cell.append(make("input", { type: "checkbox", checked: value, "aria-label": column.name, onclick: (event) => { event.preventDefault(); this.commit(cell, row, column, !value); } }));
+			return;
+		}
+		const rgb = typeof value === "string" && /^Color\(([^)]+)\)$/.exec(value);
+		if (rgb) {
+			const parts = rgb[1].split(",").map(Number);
+			const swatch = make("span", { class: "swatch" });
+			swatch.style.background = "rgba(" + parts.slice(0, 3).map((part) => Math.round(Math.min(1, part) * 255)).join(",") + "," + (parts[3] === undefined ? 1 : parts[3]) + ")";
+			cell.append(swatch);
+		}
+		const paths = Array.isArray(value) ? value : [value];
+		if (!paths.length || !paths.every((path) => typeof path === "string" && path.startsWith("res://"))) {
+			cell.append(text);
+			return;
+		}
+		for (const path of paths) {
+			if (path !== paths[0]) {
+				cell.append(", ");
+			}
+			if (SOUND.test(path)) {
+				const button = make("button", { class: "small", title: "Play", onclick: () => play(path, button) }, "▶");
+				cell.append(button, " ");
+			} else if (IMAGE.test(path)) {
+				cell.append(picture(path, 64, "thumb"));
+			}
+			cell.append(path.split("/").pop());
+		}
+	}
+
+	edit(cell, row, column) {
+		const value = row.values[column.name];
+		if (typeof value === "boolean") {
+			this.commit(cell, row, column, !value);
+			return;
+		}
+		let field;
+		let read = () => field.value;
+		if (column.names) {
+			field = make("select", {}, Object.entries(column.names).map(([name, number]) => make("option", { value: JSON.stringify(number), selected: number === value }, name)));
+			read = () => JSON.parse(field.value);
+		} else if (column.flags) {
+			field = make("input", { value: show(value, column) });
+			read = () => field.value.split(",").map((part) => part.trim()).filter(Boolean);
+			field.title = "Any of: " + Object.keys(column.flags).join(", ");
+		} else if (typeof value === "number") {
+			field = make("input", { value: String(value), inputmode: "decimal" });
+			read = () => (field.value.trim() !== "" && isFinite(Number(field.value)) ? Number(field.value) : field.value);
+		} else if (value !== null && typeof value === "object") {
+			field = make("textarea", {}, JSON.stringify(value, null, 1));
+			read = () => JSON.parse(field.value);
+		} else if (column.multiline) {
+			field = make("textarea", {}, value || "");
+		} else {
+			field = make("input", { value: value === null || value === undefined ? "" : String(value), spellcheck: "false" });
+			if (column.resource) {
+				read = () => field.value.trim() || null;
+			}
+		}
+		field.setAttribute("aria-label", column.name + " of " + row.name);
+		let open = true;
+		this.editing = true;
+		const close = (keep) => {
+			if (!open) {
+				return;
+			}
+			let given;
+			if (keep) {
+				try {
+					given = read();
+				} catch (error) {
+					toast("That is no valid JSON: " + error.message);
+					return;
+				}
+			}
+			open = false;
+			this.editing = false;
+			this.fill(cell, row, column);
+			cell.focus();
+			if (keep && JSON.stringify(given) !== JSON.stringify(value)) {
+				this.commit(cell, row, column, given);
+			} else if (this.late) {
+				this.draw();
+			}
+		};
+		field.addEventListener("keydown", (event) => {
+			event.stopPropagation();
+			if (event.key === "Escape") {
+				close(false);
+			} else if (event.key === "Enter" && (field.tagName !== "TEXTAREA" || event.ctrlKey || event.metaKey)) {
+				event.preventDefault();
+				close(true);
+			}
+		});
+		field.addEventListener("blur", () => close(true));
+		cell.className = "editing";
+		cell.replaceChildren(field);
+		field.focus();
+		if (field.select) {
+			field.select();
+		}
+	}
+
+	async commit(cell, row, column, value) {
+		// "was" makes the owner refuse when somebody else changed it meanwhile.
+		const was = row.values[column.name];
+		await this.write({ edits: [{ row: row.id, column: column.name, value, was: was === undefined ? null : was }] }, row.name + "." + column.name + " = " + show(value, column));
+	}
+
+	async write(args, what) {
+		try {
+			const result = await call(this.source.set, args);
+			if (!result.ok && !result.undo) {
+				const problem = (result.problems || [])[0];
+				throw new Error(problem ? (problem.column ? problem.column + ": " : "") + problem.message : result.message);
+			}
+			for (const change of result.changed || []) {
+				this.edited.add(change.row + "|" + change.column);
+			}
+			await this.load();
+			if (!result.undo) {
+				toast("Nothing to change.");
+				return;
+			}
+			const also = (result.changed || []).flatMap((change) => change.also || []).length;
+			toast((result.ok ? "" : result.message + "\n") + what + (also ? "\n" + also + " other rows share this value." : ""), "Undo", () => this.undo(result.undo, what));
+			tell(what + (result.files ? " (" + result.files.slice(0, 5).join(", ") + (result.files.length > 5 ? ", …" : "") + ")" : ""));
+		} catch (error) {
+			fail(error);
+			if (this.late) {
+				this.draw();
+			}
+		}
+	}
+
+	async undo(id, what) {
+		try {
+			const result = await call(this.source.set, { undo: id });
+			if (!result.ok) {
+				throw new Error(result.message);
+			}
+			await this.load();
+			toast("Undone.");
+			tell("Undid: " + what);
+		} catch (error) {
+			fail(error);
+		}
+	}
+
+	async preview() {
+		const column = this.column.value;
+		const args = this.args();
+		let value = this.value.value;
+		if (this.kind.value === "expr") {
+			args.expr = { [column]: value };
+		} else if (this.kind.value === "reset") {
+			args.reset = [column];
+		} else {
+			if (/^\s*[[{]/.test(value)) {
+				try {
+					value = JSON.parse(value);
+				} catch (error) { /* Text. */ }
+			}
+			// The owner reads a text as the type of the property asks.
+			args.set = { [column]: value };
+		}
+		try {
+			const result = await call(this.source.set, Object.assign({ dry_run: true }, args));
+			if (!result.ok) {
+				const problems = result.problems || [];
+				throw new Error(problems.length ? problems.slice(0, 4).map((problem) => problem.row.split("/").pop() + ": " + problem.message).join("\n") + (problems.length > 4 ? "\n…" : "") : result.message);
+			}
+			if (!result.cells) {
+				toast("Every row already has that value.");
+				return;
+			}
+			const sample = result.changed.slice(0, 4).map((change) => change.row.split("/").pop() + ": " + show(change.from, {}) + " → " + show(change.to, {})).join("\n");
+			toast(result.cells + " cells in " + result.files.length + " files would change.\n" + sample + (result.cells > 4 ? "\n…" : ""), "Change them", () => this.write(args, column + " of " + result.cells + " rows"), true);
+		} catch (error) {
+			fail(error);
+		}
+	}
+}
+
+function show(value, column) {
+	if (value === null || value === undefined) {
+		return "";
+	}
+	if (column.names) {
+		const found = Object.entries(column.names).find(([, number]) => number === value);
+		return found ? found[0] : String(value);
+	}
+	if (column.flags && typeof value === "number") {
+		return Object.entries(column.flags).filter(([, bit]) => (value & bit) === bit).map(([name]) => name).join(", ");
+	}
+	if (typeof value === "number") {
+		return String(Number.isInteger(value) ? value : Number(value.toPrecision(7)));
+	}
+	return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/* Tables */
+
+const classPick = make("select", { "aria-label": "Class", onchange: () => { grids.tables.reset(); grids.tables.load(); } });
+const insideFiles = make("input", { type: "checkbox", onchange: () => grids.tables.load() });
+const importerPick = make("select", { "aria-label": "Importer", onchange: () => { grids.imports.reset(); grids.imports.load(); } });
+const importPath = make("input", { placeholder: "res://", "aria-label": "Folder", size: 22, spellcheck: "false", onkeydown: (event) => { if (event.key === "Enter") { grids.imports.load(); } } });
+const partPick = make("select", { "aria-label": "What the rows are", onchange: () => { grids.imports.reset(); grids.imports.load(); } },
+	["files", "nodes", "meshes", "materials", "animations"].map((kind) => make("option", { value: kind === "files" ? "" : kind }, kind)));
+
+const grids = {
+	tables: new Grid(byId("tables"), {
+		list: "neo_table", set: "neo_table_set", hint: "tier >= 2 and not flying",
+		controls: [classPick, make("label", {}, insideFiles, "inside other files")],
+		args: () => Object.assign({ class: classPick.value }, insideFiles.checked ? { inline: true } : {}),
+	}),
+	imports: new Grid(byId("imports"), {
+		list: "neo_import", set: "neo_import_set", hint: "mipmaps/generate",
+		controls: [importerPick, partPick, importPath],
+		args: () => Object.assign({ paths: [importPath.value.trim() || "res://"], importer: importerPick.value }, partPick.value ? { parts: partPick.value } : {}),
+	}),
+};
+
+async function loadClasses(wanted) {
+	const data = await call("neo_table", {});
+	const kinds = [["Resources", (item) => item.kind === "resource" && !item.engine], ["Scenes", (item) => item.kind === "scene"], ["Engine resources", (item) => item.engine]];
+	classPick.replaceChildren(...kinds.map(([label, fits]) => make("optgroup", { label }, (data.classes || []).filter(fits).map((item) => make("option", { value: item.class, title: item.class }, item.class.split("/").pop() + " (" + item.rows + ")")))).filter((group) => group.children.length));
+	if (wanted) {
+		if (![...classPick.options].some((option) => option.value === wanted)) {
+			classPick.append(make("option", { value: wanted }, wanted));
+		}
+		classPick.value = wanted;
+	}
+	if (classPick.value) {
+		await grids.tables.load();
+	} else {
+		grids.tables.count.textContent = "No resources or scenes with a class of the project yet.";
+	}
+}
+async function loadImporters(wanted) {
+	const data = await call("neo_import", {});
+	importerPick.replaceChildren(...(data.importers || []).map((item) => make("option", { value: item.importer }, item.importer + " (" + item.files + ")")));
+	if (wanted) {
+		importerPick.value = wanted;
+	}
+	if (importerPick.value) {
+		await grids.imports.load();
+	}
+}
+
+/* Pictures */
+
+const pictureTarget = make("input", { class: "wide", placeholder: "res://enemies/rat.tscn, a model, or a folder", "aria-label": "What to draw", spellcheck: "false", onkeydown: (event) => { if (event.key === "Enter") { draw(pictureTarget.value.trim()); } } });
+const pictureKind = make("select", { "aria-label": "Kind of picture" }, make("option", { value: "scene" }, "picture"), make("option", { value: "anim" }, "animations"));
+const pictureScripts = make("input", { type: "checkbox" });
+const pictureOut = make("div", { class: "scroll pad pictures" });
+byId("pictures").append(make("div", { class: "bar" }, pictureTarget, pictureKind, make("label", {}, pictureScripts, "run its scripts"), make("button", { class: "main", onclick: () => draw(pictureTarget.value.trim()) }, "Draw")), pictureOut);
+
+async function draw(path, kind, animation) {
+	if (!path) {
+		return;
+	}
+	select("pictures");
+	pictureTarget.value = path;
+	pictureKind.value = kind || pictureKind.value;
+	pictureOut.replaceChildren(make("span", { class: "note" }, "Drawing…"));
+	try {
+		const args = pictureKind.value === "anim" ? Object.assign({ target: path }, animation ? { animations: [animation], video: true } : {}) : { targets: path.split(/\s*,\s*/) };
+		if (pictureScripts.checked) {
+			args.scripts = true;
+		}
+		const data = await call(pictureKind.value === "anim" ? "neo_render_anim" : "neo_render_scene", args);
+		const parts = [];
+		if (!data.ok) {
+			parts.push(make("p", { class: "bad" }, data.error || data.message || (data.problems || []).map((problem) => problem.message || JSON.stringify(problem)).join("\n") || "Nothing was drawn."));
+		}
+		for (const sheet of [].concat(data.sheets || [], data.video || [])) {
+			parts.push(picture(typeof sheet === "string" ? sheet : sheet.path, 1600));
+		}
+		const names = pictureKind.value === "anim" ? (data.animations || []).map((each) => (typeof each === "string" ? each : each.name)) : [];
+		if (names.length) {
+			parts.unshift(make("div", { class: "bar" }, make("span", { class: "note" }, "Play one:"), names.map((name) => make("button", { class: "small", onclick: () => draw(path, "anim", name) }, name))));
+		}
+		for (const note of data.notes || []) {
+			parts.push(make("p", { class: "note" }, String(note)));
+		}
+		pictureOut.replaceChildren(...parts);
+	} catch (error) {
+		pictureOut.replaceChildren(make("p", { class: "bad" }, error.message));
+	}
+}
+
+/* Runs */
+
+const runTarget = make("input", { class: "wide", placeholder: "res://main.tscn or a gym", "aria-label": "Scene to run", spellcheck: "false", onkeydown: (event) => { if (event.key === "Enter") { run(runTarget.value.trim()); } } });
+const runSeconds = make("input", { size: 4, value: "10", "aria-label": "Seconds" });
+const runShow = make("input", { type: "checkbox" });
+const runList = make("div");
+const gymList = make("div");
+const testOut = make("div");
+const details = new Map();
+byId("runs").append(
+	make("div", { class: "bar" }, runTarget, make("label", {}, "for", runSeconds, "s"), make("label", {}, runShow, "show the window"), make("button", { class: "main", onclick: () => run(runTarget.value.trim()) }, "Run"), make("button", { onclick: test }, "Run the tests")),
+	make("div", { class: "scroll" }, testOut, make("h2", {}, "Runs"), runList, make("h2", {}, "Gyms"), gymList));
+
+async function run(target, gym) {
+	if (!target) {
+		return;
+	}
+	const args = { target, detach: true, realtime: runShow.checked, show: runShow.checked };
+	if (!gym) {
+		args.seconds = Number(runSeconds.value) || 10;
+	}
+	try {
+		const data = await call("neo_run", args);
+		if (data.ok === false && !data.id) {
+			throw new Error(data.message || data.error);
+		}
+		await loadRuns();
+	} catch (error) {
+		fail(error);
+	}
+}
+async function test() {
+	testOut.replaceChildren(make("div", { class: "item note" }, "Running the tests…"));
+	try {
+		const data = await call("neo_test", {});
+		testOut.replaceChildren(
+			make("div", { class: "item" }, make("span", { class: data.ok ? "good" : "bad" }, data.message || (data.passed || 0) + " passed, " + (data.failed || 0) + " failed")),
+			...(data.failures || []).map((failure) => make("div", { class: "item" }, make("span", { class: "grow" }, [failure.path || failure.file, failure.case, failure.message].filter(Boolean).join(" · ")))));
+	} catch (error) {
+		testOut.replaceChildren(make("div", { class: "item bad" }, error.message));
+	}
+}
+async function act(name, args) {
+	try {
+		const data = await call(name, args);
+		if (name === "neo_run_capture" && data.path) {
+			const known = details.get(args.id) || {};
+			details.set(args.id, Object.assign({}, known, { captures: (known.captures || []).concat({ name: "now", path: data.path }) }));
+		}
+		await loadRuns();
+	} catch (error) {
+		fail(error);
+	}
+}
+let runsDrawn = "";
+async function loadRuns() {
+	const data = await call("neo_run_list", { all: true }, true);
+	const list = (data.runs || []).filter((item) => item.kind !== "host").reverse();
+	const text = JSON.stringify([list, [...details]]);
+	if (text === runsDrawn) {
+		return;
+	}
+	runsDrawn = text;
+	runList.replaceChildren(...list.map((item) => {
+		const live = item.state === "running";
+		const detail = details.get(item.id);
+		const state = item.state === "done" ? make("span", { class: item.ok ? "good" : "bad" }, (item.ok ? "finished" : "finished with errors") + (item.reason && item.reason !== "frames" && item.reason !== "time" ? ": " + item.reason : "")) : make("span", { class: "note" }, live ? "tick " + item.tick : "waits for " + (item.waiting_for || "its turn"));
+		const box = make("div", { class: "item" }, make("span", { class: "grow" }, make("code", {}, item.id), " ", item.gym || item.target, " "), state,
+			live ? make("button", { class: "small", onclick: () => act("neo_run_capture", { id: item.id }) }, "Picture") : null,
+			live ? make("button", { class: "small", onclick: () => act("neo_run_stop", { id: item.id, force: true }) }, "Stop") : null,
+			item.state === "done" && !detail ? make("button", { class: "small", onclick: async () => { try { details.set(item.id, await call("neo_run_status", { id: item.id })); await loadRuns(); } catch (error) { fail(error); } } }, "Result") : null);
+		if (detail) {
+			const full = make("div", { class: "pictures", style: "flex-basis:100%" });
+			for (const error of detail.errors && detail.errors.map ? detail.errors : []) {
+				full.append(make("p", { class: "bad" }, (error.file ? error.file + ":" + error.line + " " : "") + error.message));
+			}
+			if (detail.report && Object.keys(detail.report).length) {
+				full.append(make("p", {}, make("code", {}, JSON.stringify(detail.report))));
+			}
+			for (const capture of [].concat(detail.captures || [], detail.films || detail.film || [])) {
+				const path = capture.path || capture.sheet || (capture.sheets || [])[0];
+				if (path) {
+					full.append(picture(path, 900));
+				}
+			}
+			box.append(full);
+		}
+		return box;
+	}));
+	if (!list.length) {
+		runList.replaceChildren(make("div", { class: "item note" }, "None yet."));
+	}
+}
+async function loadGyms() {
+	const data = await call("neo_gym_list", {});
+	gymList.replaceChildren(...(data.gyms || []).map((gym) => make("div", { class: "item" }, make("span", { class: "grow" }, gym.id, " ", make("span", { class: "note" }, gym.description || gym.scene || gym.error || "")), make("button", { class: "small", onclick: () => run(gym.id, true) }, "Run"))));
+	if (!(data.gyms || []).length) {
+		gymList.replaceChildren(make("div", { class: "item note" }, "The project has none. A gym is a resource of class NeoGym."));
+	}
+}
+setInterval(() => {
+	if (selected === "runs" && document.visibilityState === "visible" && onScreen && !running) {
+		loadRuns().catch(() => {});
+	}
+}, 2000);
+// In a conversation, earlier pages stay in the transcript. Those out of view are quiet.
+let onScreen = true;
+new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1].isIntersecting; }).observe(document.body);
+
+/* Problems */
+
+const problemList = make("div", { class: "scroll" });
+byId("problems").append(make("div", { class: "bar" }, make("button", { class: "main", onclick: () => problems("neo_sync") }, "Sync"), make("button", { onclick: () => problems("neo_check") }, "Check everything"), make("span", { class: "note" }, "Sync looks at what changed. Check looks at every script, scene and resource.")), problemList);
+async function problems(tool) {
+	try {
+		const data = await call(tool, {});
+		const errors = data.errors || [];
+		problemList.replaceChildren(...errors.map((error) => make("div", { class: "item" }, make("code", { class: "grow" }, (error.path || "") + (error.line > 0 ? ":" + error.line : "")), make("span", { class: "grow bad" }, error.message))));
+		if (!errors.length) {
+			problemList.replaceChildren(make("div", { class: "item good" }, "No errors."));
+		}
+	} catch (error) {
+		fail(error);
+	}
+}
+
+/* Tabs */
+
+const TABS = { tables: "Tables", imports: "Import settings", pictures: "Pictures", runs: "Runs", problems: "Problems" };
+const loaded = new Set();
+let selected = "";
+byId("tabs").append(...Object.entries(TABS).map(([id, title]) => make("button", { role: "tab", id: "tab-" + id, "aria-controls": id, onclick: () => select(id) }, title)));
+
+function select(id, options) {
+	if (asking && id !== selected) {
+		byId("toast").classList.remove("shown"); // Its table is out of sight.
+	}
+	selected = id;
+	for (const each of Object.keys(TABS)) {
+		byId(each).classList.toggle("shown", each === id);
+		byId("tab-" + each).setAttribute("aria-selected", each === id);
+	}
+	if (loaded.has(id) && !options) {
+		return;
+	}
+	loaded.add(id);
+	const start = {
+		tables: () => loadClasses((options || {}).class),
+		imports: () => { importPath.value = (options || {}).path || importPath.value; return loadImporters((options || {}).importer); },
+		pictures: () => (options && options.path ? draw(options.path, options.animations ? "anim" : "scene") : null),
+		runs: () => Promise.all([loadRuns(), loadGyms()]),
+		problems: () => problems("neo_sync"),
+	};
+	Promise.resolve(start[id]()).catch(fail);
+}
+
+let opened = false;
+function open(args) {
+	opened = true;
+	if (args.where && (args.view === "imports" || !args.view || args.view === "tables")) {
+		grids[args.view === "imports" ? "imports" : "tables"].where.value = args.where;
+	}
+	select(TABS[args.view] ? args.view : "tables", args);
+}
+
+byId("expand").addEventListener("click", () => {
+	ask("ui/request-display-mode", { mode: "fullscreen" }).then((result) => applyContext({ displayMode: result.mode, availableDisplayModes: ["inline", "fullscreen"] })).catch(fail);
+});
+
+hostReady = connect();
+hostReady.then(async () => {
+	call("neo_status", {}, true).then((status) => { byId("project").textContent = status.name || (status.project || "neo").split("/").pop(); }).catch(() => {});
+	if (inHost) {
+		// The arguments arrive in a message of their own.
+		await new Promise((resolve) => setTimeout(resolve, 700));
+	}
+	if (!opened) {
+		open({});
+	}
+}).catch((error) => {
+	document.querySelector("main").replaceChildren(make("p", { class: "pad bad" }, error.message));
+});
+</script>
+</body>
+</html>

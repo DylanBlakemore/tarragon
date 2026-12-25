@@ -173,12 +173,35 @@ static const char *USAGE =
 		"                      --size N|WxH          Of one picture.\n"
 		"                      --scripts             Run the scene's scripts.\n"
 		"                      --out DIR  --timeout S\n"
+		"  table [<class>|<file> ...] [options]\n"
+		"                    The resources of a class, or the scenes whose root has it,\n"
+		"                    as rows. Without a class: which classes there are.\n"
+		"                      --columns A,B         combat.max_range follows a reference.\n"
+		"                      --where EXPR          For example \"tier >= 2 and boss\".\n"
+		"                      --sort [-]COLUMN  --limit N  --offset N\n"
+		"                      --in PATH             Only below a folder.\n"
+		"                      --inline              The ones inside other files.\n"
+		"  table set <class|file ...> COLUMN=VALUE COLUMN:=EXPR ... [options]\n"
+		"                    Change cells. All of them or none are written.\n"
+		"                      --where EXPR  --in PATH  --inline\n"
+		"                      --reset COLUMN        Back to the default.\n"
+		"                      --edits JSON|@file    [{row, column, value, was}]\n"
+		"                      --dry-run  --any-range\n"
+		"  table undo <id>   Take back an edit. The answer to a set has its id.\n"
+		"  import [<path> ...] [--importer NAME] [--parts KIND] [options]\n"
+		"                    Import settings as rows, with the options of table. Parts\n"
+		"                    of models are nodes, meshes, materials and animations.\n"
+		"  import set <path> ... OPTION=VALUE OPTION:=EXPR ... [options]\n"
+		"                    Change import settings and import again.\n"
+		"                      --preset NAME  --as IMPORTER  and those of table set.\n"
 		"  gym list          The gyms of the project (resources of class NeoGym).\n"
 		"  gym run <id> [options]\n"
 		"                    The same as \"run <id>\".\n"
 		"  test [path ...] [--case NAME] [--fresh] [--render] [--timeout S]\n"
 		"                    Run test scripts in a game process that stays up between\n"
 		"                    calls. Default path: res://tests.\n"
+		"  ui                Open the page of this project in the browser: tables and\n"
+		"                    import settings to edit, pictures, runs and problems.\n"
 		"  status            What the owner is doing. Does not start one.\n"
 		"  serve             Start a headless owner if none is running.\n"
 		"  open [--recovery] Open the editor window and wait until the project is\n"
@@ -1349,7 +1372,7 @@ static std::string describe_death(const Death &p_death) {
 
 // Commands that leave the project as it is, so that one more time does no harm.
 static bool is_repeatable(const std::string &p_method, const std::string &p_params) {
-	static const char *READS[] = { "sync", "check", "status", "refs", "resource.read", "fs.stat", "class.info", "gym.list", "play.verbs", "render.anim", "render.scene", "project.get", "export.get", "run.list" };
+	static const char *READS[] = { "sync", "check", "status", "refs", "resource.read", "fs.stat", "class.info", "gym.list", "play.verbs", "render.anim", "render.scene", "project.get", "export.get", "run.list", "table", "import" };
 	for (const char *name : READS) {
 		if (p_method == name) {
 			return true;
@@ -1362,7 +1385,7 @@ static bool is_repeatable(const std::string &p_method, const std::string &p_para
 	if (p_method == "doctor") {
 		return !find_member(p_params, "fix", raw) || raw == "false";
 	}
-	if (p_method == "mv" || p_method == "cp" || p_method == "rm" || p_method == "rename") {
+	if (p_method == "mv" || p_method == "cp" || p_method == "rm" || p_method == "rename" || p_method == "table.set" || p_method == "import.set") {
 		return find_member(p_params, "dry_run", raw) && raw == "true";
 	}
 	return false;
@@ -1592,7 +1615,8 @@ static bool is_repeatable_line(const std::string &p_line, const std::string &p_m
 		{ "neo_read_resource", "resource.read" }, { "neo_stat", "fs.stat" }, { "neo_class_info", "class.info" },
 		{ "neo_gym_list", "gym.list" }, { "neo_play_verbs", "play.verbs" }, { "neo_run_list", "run.list" },
 		{ "neo_format", "fmt" }, { "neo_doctor", "doctor" }, { "neo_move", "mv" }, { "neo_copy", "cp" },
-		{ "neo_remove", "rm" }, { "neo_rename", "rename" }
+		{ "neo_remove", "rm" }, { "neo_rename", "rename" }, { "neo_table", "table" }, { "neo_table_set", "table.set" },
+		{ "neo_import", "import" }, { "neo_import_set", "import.set" }
 	};
 	std::string params;
 	std::string name;
@@ -1996,6 +2020,174 @@ static bool looks_like_path(const std::string &p_text) {
 	return false;
 }
 
+static std::vector<std::string> split_commas(const std::string &p_text) {
+	std::vector<std::string> out;
+	std::string item;
+	for (const char c : p_text + ",") {
+		if (c != ',') {
+			item += c;
+		} else if (!item.empty()) {
+			out.push_back(item);
+			item.clear();
+		}
+	}
+	return out;
+}
+
+static std::string json_list(const std::vector<std::string> &p_items) {
+	std::string out = "[";
+	for (const std::string &item : p_items) {
+		out += (out.size() > 1 ? "," : "") + json_escape(item);
+	}
+	return out + "]";
+}
+
+// [1, 2] and {"a": 1} are JSON. Anything else is text, which the owner reads as the
+// property's type asks: 5 is a number for hp and a text for title.
+static std::string json_value_or_text(const std::string &p_text) {
+	const size_t start = skip_ws(p_text, 0);
+	if (start < p_text.size() && (p_text[start] == '[' || p_text[start] == '{')) {
+		const size_t end = skip_value(p_text, start);
+		if (end != std::string::npos && skip_ws(p_text, end) >= p_text.size()) {
+			return one_line(p_text);
+		}
+	}
+	return json_escape(p_text);
+}
+
+static const char *TABLE_USAGE =
+		"Usage: neo table [<class> | <file> ...] [--in PATH] [--inline] [--columns A,B] [--where EXPR] [--sort [-]COLUMN] [--limit N] [--offset N]\n"
+		"       neo table set <class | file ...> COLUMN=VALUE | COLUMN:=EXPR ... [--reset COLUMN] [--where EXPR] [--in PATH] [--inline] [--dry-run] [--any-range]\n"
+		"       neo table set --edits JSON|@file\n"
+		"       neo table undo <id>";
+static const char *IMPORT_USAGE =
+		"Usage: neo import [<path> ...] [--importer NAME] [--parts nodes|meshes|materials|animations] [--columns A,B] [--where EXPR] [--sort [-]COLUMN] [--limit N] [--offset N]\n"
+		"       neo import set <path> ... OPTION=VALUE | OPTION:=EXPR ... [--preset NAME] [--as IMPORTER] [--reset OPTION] [--parts KIND] [--importer NAME] [--where EXPR] [--dry-run] [--any-range]\n"
+		"       neo import set --edits JSON|@file\n"
+		"       neo import undo <id>";
+
+// neo table and neo import.
+template <typename F>
+static int parse_table(const std::string &p_command, const std::vector<std::string> &p_words, const std::string &p_root, std::string &r_method, const F &p_add) {
+	const bool table = p_command == "table";
+	const std::string usage = table ? TABLE_USAGE : IMPORT_USAGE;
+	const bool set = !p_words.empty() && p_words[0] == "set";
+	if (!p_words.empty() && p_words[0] == "undo") {
+		if (p_words.size() != 2) {
+			return emit_error(EXIT_USAGE, usage);
+		}
+		r_method = p_command + ".set";
+		p_add("undo", json_escape(p_words[1]));
+		return EXIT_OK;
+	}
+	r_method = set ? p_command + ".set" : p_command;
+
+	std::vector<std::string> named;
+	std::vector<std::string> within;
+	std::vector<std::string> columns;
+	std::vector<std::string> reset;
+	std::string values;
+	std::string formulas;
+	bool any_edit = false;
+	auto take = [&p_words](size_t &r_at, std::vector<std::string> &r_into) {
+		const std::vector<std::string> more = split_commas(p_words[++r_at]);
+		r_into.insert(r_into.end(), more.begin(), more.end());
+	};
+	for (size_t i = set ? 1 : 0; i < p_words.size(); i++) {
+		const std::string &word = p_words[i];
+		const bool text = word == "--where" || (!set && word == "--sort") || (!table && (word == "--importer" || word == "--parts")) || (!table && set && (word == "--preset" || word == "--as"));
+		const bool number = !set && (word == "--limit" || word == "--offset");
+		const bool list = word == "--in" || word == "--columns" || word == "--reset" || word == "--edits";
+		if ((text || number || list) && i + 1 >= p_words.size()) {
+			return emit_error(EXIT_USAGE, word + " needs a value.");
+		}
+		if (text) {
+			p_add(word.substr(2), json_escape(p_words[++i]));
+			any_edit = any_edit || word == "--preset" || word == "--as";
+		} else if (number) {
+			if (!is_integer_text(p_words[++i])) {
+				return emit_error(EXIT_USAGE, word + " needs a whole number.");
+			}
+			p_add(word.substr(2), p_words[i]);
+		} else if (word == "--in") {
+			within.push_back(to_res_path(p_words[++i], p_root));
+		} else if (word == "--columns" && !set) {
+			take(i, columns);
+		} else if (word == "--reset" && set) {
+			take(i, reset);
+		} else if (word == "--edits" && set) {
+			std::string json;
+			std::string error;
+			if (!read_json_value(p_words[++i], json, error) || json[0] != '[') {
+				return emit_error(EXIT_USAGE, "--edits needs a JSON array such as '[{\"row\":\"res://a.tres\",\"column\":\"hp\",\"value\":5}]', or @file.");
+			}
+			p_add("edits", json);
+			any_edit = true;
+		} else if (word == "--inline" && table) {
+			p_add("inline", "true");
+		} else if (word == "--dry-run" && set) {
+			p_add("dry_run", "true");
+		} else if (word == "--any-range" && set) {
+			p_add("any_range", "true");
+		} else if (word.rfind("--", 0) == 0) {
+			return emit_error(EXIT_USAGE, "Unknown option " + word + ".\n" + usage);
+		} else {
+			const size_t equals = word.find('=');
+			if (set && equals != std::string::npos && equals > 0) {
+				const bool formula = word[equals - 1] == ':';
+				const std::string column = word.substr(0, formula ? equals - 1 : equals);
+				const std::string value = word.substr(equals + 1);
+				std::string &into = formula ? formulas : values;
+				into += (into.empty() ? "" : ",") + json_escape(column) + ":" + (formula ? json_escape(value) : json_value_or_text(value));
+				any_edit = true;
+			} else {
+				named.push_back(word);
+			}
+		}
+	}
+
+	std::vector<std::string> rows;
+	for (const std::string &name : named) {
+		const size_t part = name.find("::");
+		if (part != std::string::npos) {
+			rows.push_back(to_res_path(name.substr(0, part), p_root) + name.substr(part));
+		} else if (!table) {
+			within.push_back(to_res_path(name, p_root));
+		} else if (looks_like_path(name)) {
+			rows.push_back(to_res_path(name, p_root));
+		} else if (named.size() == 1) {
+			p_add("class", json_escape(name));
+		} else {
+			return emit_error(EXIT_USAGE, "One class at a time, or files.\n" + usage);
+		}
+	}
+	if (table && rows.size() == 1 && rows[0].size() > 3 && rows[0].compare(rows[0].size() - 3, 3, ".gd") == 0) {
+		p_add("class", json_escape(rows[0])); // A script stands for its class.
+	} else if (!rows.empty()) {
+		p_add("rows", json_list(rows));
+	}
+	if (!within.empty()) {
+		p_add(table ? "in" : "paths", json_list(within));
+	}
+	if (!columns.empty()) {
+		p_add("columns", json_list(columns));
+	}
+	if (!reset.empty()) {
+		p_add("reset", json_list(reset));
+		any_edit = true;
+	}
+	if (!values.empty()) {
+		p_add("set", "{" + values + "}");
+	}
+	if (!formulas.empty()) {
+		p_add("expr", "{" + formulas + "}");
+	}
+	if (set && !any_edit) {
+		return emit_error(EXIT_USAGE, usage);
+	}
+	return EXIT_OK;
+}
+
 // Fills r_method and r_params (a JSON object without its closing brace).
 // Returns EXIT_OK, or the exit code after printing what is wrong.
 static int parse_stage4(const std::vector<std::string> &p_words, const std::string &p_root, std::string &r_method, std::string &r_params, bool &r_may_start, int64_t &r_wait_seconds) {
@@ -2119,6 +2311,10 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		r_method = "render." + what;
 		r_wait_seconds = (int64_t)timeout + 30;
 		return EXIT_OK;
+	}
+
+	if (command == "table" || command == "import") {
+		return parse_table(command, words, p_root, r_method, add);
 	}
 
 	if (command == "play") {
@@ -2421,6 +2617,26 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 	return EXIT_OK;
 }
 
+// The system's browser. The address holds the owner's key, so it is not printed.
+static bool open_in_browser(const std::string &p_url) {
+#ifdef _WIN32
+	return (INT_PTR)ShellExecuteW(nullptr, L"open", widen(p_url).c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+#else
+#ifdef __APPLE__
+	const char *program = "open";
+#else
+	const char *program = "xdg-open";
+#endif
+	const pid_t child = fork();
+	if (child == 0) {
+		execlp(program, program, p_url.c_str(), (char *)nullptr);
+		_exit(127);
+	}
+	int status = 0;
+	return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+
 static int run(const std::vector<std::string> &p_args) {
 	std::string project;
 	int64_t timeout_ms = -1;
@@ -2484,7 +2700,7 @@ static int run(const std::vector<std::string> &p_args) {
 	bool retry = false;
 	bool recovery = false;
 	std::string since;
-	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff";
+	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff" || command == "table" || command == "import";
 	std::string stage4_method;
 	std::string stage4_params;
 	bool stage4_may_start = true;
@@ -2669,7 +2885,7 @@ static int run(const std::vector<std::string> &p_args) {
 		may_start = false;
 	} else if (command == "open") {
 		return open_window(root, recovery, now_ms() + (timeout_ms > 0 ? timeout_ms : LONG_TIMEOUT_MS));
-	} else if (command == "serve") {
+	} else if (command == "serve" || command == "ui") {
 		method = "status";
 		long_running = true;
 	} else if (command == "stop") {
@@ -2769,7 +2985,14 @@ static int run(const std::vector<std::string> &p_args) {
 	if (has_exit) {
 		exit_code = atoi(raw.c_str());
 	}
-	if (find_member(response, "result", raw)) {
+	if (command == "ui" && find_member(response, "result", raw)) {
+		const Endpoint owner = read_endpoint(root);
+		const std::string url = "http://127.0.0.1:" + std::to_string(owner.port) + "/#" + owner.token;
+		if (!owner.valid || !open_in_browser(url)) {
+			return emit_error(EXIT_UNAVAILABLE, "The page could not be opened. The owner's port and key are in .godot/neo/endpoint.json: http://127.0.0.1:<port>/#<token>.");
+		}
+		printf("{\"opened\":true,\"address\":\"http://127.0.0.1:%d/\"}\n", owner.port);
+	} else if (find_member(response, "result", raw)) {
 		printf("%s\n", raw.c_str());
 	} else if (find_member(response, "error", raw)) {
 		printf("{\"error\":%s}\n", raw.c_str());

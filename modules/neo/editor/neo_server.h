@@ -13,6 +13,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/safe_refcount.h"
+#include "core/variant/callable.h"
 #include "core/variant/dictionary.h"
 
 // JSON-RPC 2.0 over loopback TCP, one JSON object per line. Two dialects share
@@ -23,6 +24,9 @@
 //                                        code the client should use.
 //   {"neo":1,"token":"...","mcp":true}   Model Context Protocol, as relayed from
 //                                        an MCP client's stdio by "neo mcp".
+//
+// A connection that opens with an HTTP request is a browser. It gets the page at
+// "/", and can call the MCP tools at "/rpc" with the token in a header.
 //
 // MCP is served in the 2026-07-28 revision (stateless, server/discover) and, for
 // a connection that opens with "initialize", in the revisions before it.
@@ -50,6 +54,16 @@ public:
 		String method; // The owner method that tools/call maps to.
 		bool read_only = false; // Changes nothing on disk or in the owner.
 		bool idempotent = true;
+		Dictionary meta; // "_meta": which page shows the result, or that only the page may call it.
+	};
+
+	// The page MCP clients can show, and that a browser gets at "/".
+	struct Page {
+		String uri;
+		String name;
+		String description;
+		String text;
+		Dictionary meta;
 	};
 
 	enum ExitCode {
@@ -88,6 +102,9 @@ private:
 		// The value says whether the answer takes the 2026-07-28 form.
 		HashMap<String, bool> tool_calls;
 		HashSet<String> cancelled;
+		// A browser: one request, one answer, then the connection closes.
+		bool http = false;
+		bool http_done = false;
 	};
 
 	mutable Mutex mutex;
@@ -99,8 +116,11 @@ private:
 	HashMap<uint64_t, Client> clients;
 	uint64_t next_client_id = 1;
 	Vector<Request> queue;
+	HashMap<int64_t, Callable> local_calls;
+	int64_t next_local_call = 1;
 
 	Vector<Tool> tools;
+	Page page;
 	Dictionary server_info;
 	String instructions;
 	Dictionary static_status;
@@ -116,6 +136,10 @@ private:
 	void _reply(uint64_t p_client, const Variant &p_id, const Variant &p_result, int p_exit_code);
 	void _reply_error(uint64_t p_client, const Variant &p_id, int p_code, const String &p_message, int p_exit_code, const Variant &p_data = Variant());
 	void _handle_line(uint64_t p_client, const String &p_line);
+	void _handle_http(uint64_t p_client, Client &p_state);
+	void _send_http(Client &p_client, const String &p_status, const String &p_type, const CharString &p_body);
+	Dictionary _capabilities() const;
+	void _answer_local(const Variant &p_id, const Variant &p_result);
 	void _handle_mcp(uint64_t p_client, Client &p_state, const Dictionary &p_message, bool p_has_id);
 	Dictionary _modern(Dictionary p_result) const;
 	Dictionary _tool_to_dict(const Tool &p_tool) const;
@@ -124,6 +148,7 @@ private:
 public:
 	// Set before listen(). The tool list is fixed for the life of the process.
 	void add_tool(const Tool &p_tool);
+	void set_page(const Page &p_page);
 	void set_identity(const String &p_name, const String &p_version, const String &p_instructions);
 	// What "status" answers while the main thread is too busy to answer itself.
 	void set_static_status(const Dictionary &p_status);
@@ -134,6 +159,10 @@ public:
 	int get_port() const;
 	int get_client_count() const;
 	void stop();
+
+	// A request from inside this process, for the editor's own screens. The answer
+	// goes to p_then as a Dictionary. A refusal has "ok": false and "message".
+	void call_local(const String &p_method, const Dictionary &p_params, const Callable &p_then);
 
 	// Main thread: collects the requests that need it.
 	void poll(Vector<Request> &r_requests);

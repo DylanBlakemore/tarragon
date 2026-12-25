@@ -37,6 +37,7 @@
 // Time per frame spent checking resources, as for script validation.
 static const uint64_t RESOURCE_BUDGET_USEC = 8000;
 static const uint64_t RESOURCE_BUDGET_WAITING_USEC = 100000;
+static const int RESOURCES_HELD = 64;
 static const int REFUSALS_SHOWN = 8;
 
 NeoOwner *NeoOwner::serving_owner = nullptr;
@@ -154,6 +155,12 @@ void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report)
 	NeoGuard::begin_collect(p_path);
 
 	Ref<Resource> resource = ResourceLoader::load(p_path, "", ResourceFormatLoader::CACHE_MODE_IGNORE, &err);
+	if (resource.is_valid() && !resource_queue.is_empty()) {
+		resources_held.push_back(resource);
+		if (resources_held.size() > RESOURCES_HELD) {
+			resources_held.pop_front();
+		}
+	}
 	Ref<Resource> to_save = resource;
 	Vector<NeoGuard::Issue> dropped;
 
@@ -311,12 +318,16 @@ void NeoOwner::_check_resource(const String &p_path) {
 	}
 }
 
+// Files that are changed together often use the same models and textures. The
+// last ones checked are held until the queue is done, so that what they share
+// is loaded once.
 void NeoOwner::_process_resources() {
 	if (resource_queue.is_empty()) {
 		return;
 	}
 	EditorFileSystem *efs = EditorFileSystem::get_singleton();
 	if (efs->is_scanning() || efs->is_importing()) {
+		resources_held.clear();
 		return;
 	}
 	const uint64_t budget = pending.is_empty() ? RESOURCE_BUDGET_USEC : RESOURCE_BUDGET_WAITING_USEC;
@@ -326,6 +337,9 @@ void NeoOwner::_process_resources() {
 		resource_queue.pop_front();
 		resource_queued.erase(path);
 		_check_resource(path);
+	}
+	if (resource_queue.is_empty()) {
+		resources_held.clear();
 	}
 }
 
@@ -369,8 +383,20 @@ bool NeoOwner::_is_own_write(const String &p_path) {
 	return false;
 }
 
+bool NeoOwner::_is_plain_write(const String &p_path) {
+	const String *written = plain_writes.getptr(p_path);
+	if (!written) {
+		return false;
+	}
+	if (FileAccess::exists(p_path) && FileAccess::get_md5(p_path) == *written) {
+		return true; // Stays, as in _is_own_write().
+	}
+	plain_writes.erase(p_path);
+	return false;
+}
+
 // Runs at the end of a scan, over the paths the scan was started for.
-void NeoOwner::_after_scan_stage2() {
+void NeoOwner::_after_scan_stage2(bool p_only_plain) {
 	for (const String &path : inflight_paths) {
 		if (path == NeoGuard::config_path(NeoGuard::CONFIG_PROJECT)) {
 			config_dirty[NeoGuard::CONFIG_PROJECT] = true;
@@ -385,14 +411,16 @@ void NeoOwner::_after_scan_stage2() {
 			conflicts.erase(path);
 			continue;
 		}
-		_queue_resource(path);
+		if (!_is_plain_write(path)) {
+			_queue_resource(path);
+		}
 		if (path.get_extension().to_lower() == "tscn") {
 			changed_scenes.push_back(path);
 		}
 	}
 	// A fix in one file can clear a problem reported in another.
 	for (const KeyValue<String, ResourceState> &E : resource_states) {
-		if (!E.value.issues.is_empty()) {
+		if (!p_only_plain && !E.value.issues.is_empty()) {
 			_queue_resource(E.key);
 		}
 	}
