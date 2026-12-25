@@ -199,6 +199,21 @@ initial_velocity_min = 3.0
 initial_velocity_max = 3.0
 """
 
+# As effects are often kept: a burst that waits for a script.
+BURST_TSCN = SPARKS_TSCN.replace("amount = 20\n", "emitting = false\namount = 20\nlifetime = 0.5\none_shot = true\nexplosiveness = 1.0\n")
+
+# A resource of the project's own type that holds a library.
+CLIP_SET_GD = "class_name ClipSet\nextends Resource\n\n@export var library: AnimationLibrary\n"
+CLIP_SET_TRES = """[gd_resource type="Resource" script_class="ClipSet" format=3]
+
+[ext_resource type="Script" path="res://clip_set.gd" id="1"]
+[ext_resource type="AnimationLibrary" path="res://clips.tres" id="2"]
+
+[resource]
+script = ExtResource("1")
+library = ExtResource("2")
+"""
+
 MENU_TSCN = """[gd_scene format=3]
 
 [node name="Menu" type="Control"]
@@ -327,7 +342,7 @@ def fixture(s, name, texts=None):
     write_bytes(h, "arm.glb", make_glb())
     for colour, rgb in (("red", RED), ("green", GREEN), ("blue", BLUE)):
         write_bytes(h, colour + ".png", png_bytes(32, 32, rgb))
-    files = {"sprites.tres": SPRITES_TRES, "flat.tscn": FLAT_TSCN, "sparks.tscn": SPARKS_TSCN, "menu.tscn": MENU_TSCN, "live.gd": LIVE_GD, "live.tscn": LIVE_TSCN, "props/box.tscn": BOX_TSCN, "shot.tscn": SHOT_TSCN, "paint.tres": PAINT_TRES % "1, 0, 0"}
+    files = {"sprites.tres": SPRITES_TRES, "flat.tscn": FLAT_TSCN, "sparks.tscn": SPARKS_TSCN, "burst.tscn": BURST_TSCN, "menu.tscn": MENU_TSCN, "live.gd": LIVE_GD, "live.tscn": LIVE_TSCN, "props/box.tscn": BOX_TSCN, "shot.tscn": SHOT_TSCN, "paint.tres": PAINT_TRES % "1, 0, 0"}
     for relative, text in dict(files, **(texts or {})).items():
         h.write(relative, text)
     code, data, _ = h.neo("sync")
@@ -482,13 +497,14 @@ def check_names(s):
 
 
 def check_clips(s):
-    h = fixture(s, "clips", {"clips.tres": CLIPS_TRES % {"skeleton": "Skeleton3D"}})
+    h = fixture(s, "clips", {"clips.tres": CLIPS_TRES % {"skeleton": "Skeleton3D"}, "clip_set.gd": CLIP_SET_GD, "set.tres": CLIP_SET_TRES})
     code, data = render(h, "anim", "arm.glb", "--clips", "clips.tres", "--anim", "slam", "--view", "front", "--frames", "4")
     drawn = (data.get("drawn") or [{}])[0]
     png = sheet_of(data)
     boxes = cells(png, data, RED, 4) if png[0] else [None]
     wide = [b[2] - b[0] for b in boxes] if all(boxes) else []
     lost_code, lost = render(h, "anim", "arm.glb", "--clips", "clips.tres", "--anim", "lost", "--frames", "2")
+    set_code, from_set = render(h, "anim", "arm.glb", "--clips", "set.tres", "--anim", "slam", "--view", "front", "--frames", "4")
     names = [a.get("name") for a in data.get("animations") or []]
     h.check(
         4,
@@ -498,6 +514,7 @@ def check_clips(s):
             ("the names of both files are known: %s" % names, {"slam", "lost", "bend", "sway"} == set(names)),
             ("the column moves: widths %s" % wide, len(wide) == 4 and wide == sorted(set(wide))),
             ("the track without a bone is named: %s" % drawn.get("missing"), drawn.get("missing_tracks") == 1 and "Tail" in str(drawn.get("missing"))),
+            ("a resource that holds the library gives the same sheet", set_code == 0 and sheet_of(from_set) == png),
             ("a clip that fits nowhere fails: %s" % brief(lost.get("problems")), lost_code != 0 and lost.get("ok") is False and "Nowhere:Bone" in str(lost.get("problems"))),
         ],
     )
@@ -514,6 +531,12 @@ def check_kinds(s):
     _, sparks = render(h, "scene", "sparks.tscn")
     sparks_png = sheet_of(sparks)
     sparks_box = bounds(sparks_png, 0, 0, sparks_png[0], sparks_png[1], GREEN) if sparks_png[0] else None
+    _, burst = render(h, "scene", "burst.tscn")
+    burst_png = sheet_of(burst)
+    burst_box = bounds(burst_png, 0, 0, burst_png[0], burst_png[1], GREEN) if burst_png[0] else None
+    burst_scene = (burst.get("scenes") or [{}])[0]
+    _, course = render(h, "anim", "burst.tscn", "--frames", "6")
+    course_boxes = cells(sheet_of(course), course, GREEN, 6) if course.get("sheets") else []
     _, menu = render(h, "scene", "menu.tscn")
     menu_png = sheet_of(menu)
     sides = [at(menu_png, menu, 0, x, 0.5) for x in (0.1, 0.45, 0.55, 0.9)] if menu_png[0] else []
@@ -536,6 +559,8 @@ def check_kinds(s):
             ("a 2D scene far from the origin fills the picture: %s of %s, size %s" % (flat_box, flat_png[:2], (flat.get("scenes") or [{}])[0].get("size")), flat_box is not None and flat_box[2] - flat_box[0] > 0.85 * flat_png[0] and (flat.get("scenes") or [{}])[0].get("size") == [64, 32]),
             ("particles are there after 1 s: %s, %s" % (sparks_box, particles), sparks_box is not None and particles.get("at") == 1 and 2.0 < (particles.get("size") or [0, 0])[1] < 4.0),
             ("and are inside the picture", sparks_box is not None and sparks_box[0] > 0 and sparks_box[1] > 0 and sparks_box[2] < sparks_png[0] - 1 and sparks_box[3] < sparks_png[1] - 1),
+            ("a burst that waits for a script is started, and seen early: %s, %s" % (burst_box, burst_scene), burst_box is not None and burst_scene.get("emission_started") is True and abs((burst_scene.get("at") or 0) - 0.2) < 0.001),
+            ("its course can be drawn as an animation: %s" % course_boxes, len(course_boxes) == 6 and all(course_boxes[1:5])),
             ("controls fill the project's window: %s, %s" % (sides, menu.get("cell")), sides == [RED, RED, BLUE, BLUE] and abs((menu.get("cell") or [0, 1])[0] / (menu.get("cell") or [0, 1])[1] - 16 / 9) < 0.02),
             ("a scene is seen through its own camera, left of the middle: %s" % (shot_box,), (shot.get("scenes") or [{}])[0].get("camera") == "scene" and shot_box is not None and shot_box[2] < shot_png[0] / 2),
             ("and with --view the camera is fitted: %s" % (fitted_box,), fitted_box is not None and abs(fitted_box[0] + fitted_box[2] - fitted_png[0]) < 0.05 * fitted_png[0]),
@@ -633,6 +658,30 @@ def check_tools(s):
     )
 
 
+def check_compatibility(s):
+    h = fixture(s, "compatibility")
+    h.neo("stop", "--force")
+    with open(os.path.join(h.project, "project.godot"), encoding="utf-8") as f:
+        settings = f.read()
+    h.write("project.godot", settings + '\n[rendering]\n\nrenderer/rendering_method="gl_compatibility"\n')
+    code, data = render(h, "anim", "arm.glb", "--anim", "bend", "--view", "front", "--frames", "5")
+    png = sheet_of(data)
+    boxes = cells(png, data, RED, 5) if png[0] else [None]
+    wide = [b[2] - b[0] for b in boxes] if all(boxes) else []
+    burst_code, burst = render(h, "scene", "burst.tscn")
+    burst_png = sheet_of(burst)
+    burst_box = bounds(burst_png, 0, 0, burst_png[0], burst_png[1], GREEN) if burst_png[0] else None
+    print("    sheets %s %s" % (data.get("sheets"), burst.get("sheets")))
+    h.check(
+        9,
+        "projects with the Compatibility renderer get the same pictures",
+        [
+            ("the poses are drawn: %s" % boxes, code == 0 and wide == sorted(set(wide)) and len(wide) == 5),
+            ("the burst is found and fills the picture: %s of %s" % (burst_box, burst_png[:2]), burst_code == 0 and burst_box is not None and max((burst_box[2] - burst_box[0]) / burst_png[0], (burst_box[3] - burst_box[1]) / burst_png[1]) > 0.7),
+        ],
+    )
+
+
 CHECKS = [
     (1, check_poses),
     (2, check_warm),
@@ -642,6 +691,7 @@ CHECKS = [
     (6, check_scripts),
     (7, check_changes),
     (8, check_tools),
+    (9, check_compatibility),
 ]
 
 

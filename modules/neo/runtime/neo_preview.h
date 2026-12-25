@@ -92,6 +92,7 @@ class NeoPreview : public Object {
 	Array known; // The animations the scene has.
 	Array problems;
 	Array notes;
+	bool missing_noted = false; // One note about tracks that move nothing is enough.
 	uint64_t started_msec = 0;
 	Dictionary result;
 
@@ -107,6 +108,8 @@ class NeoPreview : public Object {
 	StringName sprite_animation;
 	Kind kind = KIND_3D;
 	bool timed = false; // What is seen depends on the time before.
+	bool started = false; // Its particles wait for a script, and were started here.
+	double show_at = 0.0; // The moment of a still, when none is given.
 	bool own_camera = false; // The scene's camera is used.
 	double clock = 0.0;
 	int warm_frames = 0;

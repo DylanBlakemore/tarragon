@@ -54,6 +54,7 @@ static const int CELL_IN_GRID = 250;
 static const int CELL_STILL = 1024;
 static const double VIDEO_FPS = 30.0;
 static const double PARTICLES_AT = 1.0; // Seconds of effects in a still, when none are given.
+static const char *PARTICLES_CLIP = "particles"; // Stands for the effect of a scene without animations.
 static const double FOV = 30.0;
 static const double MARGIN = 1.06;
 static const int LOOK_SIZE = 512; // Of the pictures an effect is searched for in.
@@ -82,6 +83,15 @@ static void _walk(Node *p_node, const F &p_function) {
 	p_function(p_node);
 	for (int i = 0; i < p_node->get_child_count(); i++) {
 		_walk(p_node->get_child(i), p_function);
+	}
+}
+
+// Leaves out what is inside of the scene's own viewports.
+template <typename F>
+static void _walk_shown(Node *p_node, const F &p_function) {
+	p_function(p_node);
+	for (int i = 0; i < p_node->get_child_count() && !Object::cast_to<Viewport>(p_node); i++) {
+		_walk_shown(p_node->get_child(i), p_function);
 	}
 }
 
@@ -166,6 +176,46 @@ static bool _fix_seed(Node *p_node, uint32_t p_seed) {
 	return particles != nullptr;
 }
 
+struct Emission {
+	int count = 0;
+	int emitting = 0;
+	bool endless = false;
+	double lifetime = 0.0; // The longest.
+	double length = 0.0; // Until the last particle of the last burst is gone.
+};
+
+template <typename T>
+static void _read_emission(Node *p_node, Emission &r_emission) {
+	const T *particles = Object::cast_to<T>(p_node);
+	if (!particles) {
+		return;
+	}
+	r_emission.count++;
+	r_emission.emitting += particles->is_emitting() ? 1 : 0;
+	r_emission.endless = r_emission.endless || !particles->get_one_shot();
+	const double lifetime = particles->get_lifetime() / MAX(0.01, double(particles->get_speed_scale()));
+	r_emission.lifetime = MAX(r_emission.lifetime, lifetime);
+	r_emission.length = MAX(r_emission.length, lifetime * (particles->get_one_shot() ? 2.0 - particles->get_explosiveness_ratio() : 1.0));
+}
+
+static Emission _emission_of(Node *p_node) {
+	Emission emission;
+	_walk_shown(p_node, [&](Node *p_each) {
+		_read_emission<GPUParticles3D>(p_each, emission);
+		_read_emission<CPUParticles3D>(p_each, emission);
+		_read_emission<GPUParticles2D>(p_each, emission);
+		_read_emission<CPUParticles2D>(p_each, emission);
+	});
+	return emission;
+}
+
+template <typename T>
+static void _emit(Node *p_node) {
+	if (T *particles = Object::cast_to<T>(p_node)) {
+		particles->set_emitting(true);
+	}
+}
+
 static Ref<Environment> _stage_environment() {
 	Ref<ProceduralSkyMaterial> sky_material;
 	sky_material.instantiate();
@@ -181,6 +231,18 @@ static Ref<Environment> _stage_environment() {
 	environment->set_ambient_light_energy(0.7);
 	environment->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
 	return environment;
+}
+
+static void _add_lights(Node *p_parent, double p_radius) {
+	DirectionalLight3D *key = memnew(DirectionalLight3D);
+	key->set_shadow(true);
+	key->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, p_radius * 14.0);
+	p_parent->add_child(key);
+	key->set_global_transform(Transform3D(Basis::looking_at(Vector3(-0.7, -1, -1))));
+	DirectionalLight3D *fill = memnew(DirectionalLight3D);
+	fill->set_color(Color(0.4, 0.42, 0.5));
+	p_parent->add_child(fill);
+	fill->set_global_transform(Transform3D(Basis::looking_at(Vector3(1, -0.4, 0.6))));
 }
 
 static Ref<SpriteFrames> _frames_of(Node *p_node) {
@@ -348,8 +410,27 @@ bool NeoPreview::_add_clips(const String &p_path, Vector<Clip> &r_clips, String 
 			}
 			memdelete(other);
 		}
+	} else if (resource.is_valid()) {
+		// A resource of the project's own type that has libraries or animations in it.
+		List<PropertyInfo> properties;
+		resource->get_property_list(&properties);
+		for (const PropertyInfo &property : properties) {
+			if (property.type != Variant::OBJECT || !(property.usage & PROPERTY_USAGE_STORAGE)) {
+				continue;
+			}
+			const Variant value = resource->get(property.name);
+			const Ref<AnimationLibrary> held = value;
+			add(property.name, Ref<Animation>(value));
+			if (held.is_valid()) {
+				LocalVector<StringName> names;
+				held->get_animation_list(&names);
+				for (const StringName &name : names) {
+					add(name, held->get_animation(name));
+				}
+			}
+		}
 	} else {
-		r_error = vformat("%s holds no animations: it did not load as an Animation, an AnimationLibrary or a scene.", p_path);
+		r_error = vformat("%s did not load.", p_path);
 		return false;
 	}
 	if (added.is_empty()) {
@@ -404,6 +485,14 @@ bool NeoPreview::_plan(String &r_error) {
 	if (!clips_path.is_empty() && !_add_clips(clips_path, clips, r_error)) {
 		return false;
 	}
+	const Emission emission = _emission_of(shown);
+	if (clips.is_empty() && emission.count > 0) {
+		Clip clip;
+		clip.name = PARTICLES_CLIP;
+		clip.length = MIN(emission.length, 10.0);
+		clip.loops = emission.endless;
+		clips.push_back(clip);
+	}
 	PackedStringArray names;
 	for (const Clip &clip : clips) {
 		Dictionary entry;
@@ -414,7 +503,7 @@ bool NeoPreview::_plan(String &r_error) {
 		names.push_back(clip.name);
 	}
 	if (clips.is_empty()) {
-		r_error = vformat("%s has no animations: no AnimationPlayer, AnimationTree or AnimatedSprite in it has any. \"clips\" plays those of another file on it.", probe.target);
+		r_error = vformat("%s has no animations: no AnimationPlayer, AnimationTree or AnimatedSprite in it has any, and it has no particles. \"clips\" plays those of another file on it.", probe.target);
 		return false;
 	}
 
@@ -460,7 +549,7 @@ bool NeoPreview::_plan(String &r_error) {
 		const bool open_end = clip.loops && to >= clip.length;
 
 		Vector<double> sprite_times;
-		if (clip.animation.is_null()) {
+		if (clip.sprite_animation != StringName()) {
 			sprite_times = _sprite_times(_frames_of(ObjectDB::get_instance<Node>(clip.mixer)), clip.sprite_animation);
 		}
 		if (!sprite_times.is_empty()) {
@@ -770,14 +859,14 @@ bool NeoPreview::_open(const Item &p_item, String &r_error) {
 	timed = scripts;
 	bool particles_3d = false;
 	bool moving_shader = false;
-	_walk(shown, [&](Node *p_each) {
+	_walk_shown(shown, [&](Node *p_each) {
 		particles_3d = particles_3d || Object::cast_to<GPUParticles3D>(p_each) || Object::cast_to<CPUParticles3D>(p_each);
 		moving_shader = moving_shader || _node_moves(p_each);
 		geometry = geometry || Object::cast_to<GeometryInstance3D>(p_each);
 		canvas = canvas || Object::cast_to<CanvasItem>(p_each);
 		timed = timed || Object::cast_to<GPUParticles3D>(p_each) || Object::cast_to<CPUParticles3D>(p_each) || Object::cast_to<GPUParticles2D>(p_each) || Object::cast_to<CPUParticles2D>(p_each) || p_each->is_class("SpringBoneSimulator3D");
 	});
-	_walk(content, [&](Node *p_each) {
+	_walk_shown(content, [&](Node *p_each) {
 		Camera2D *flat = Object::cast_to<Camera2D>(p_each);
 		camera_2d = camera_2d || (flat && flat->is_enabled());
 		Camera3D *spatial = Object::cast_to<Camera3D>(p_each);
@@ -840,6 +929,7 @@ bool NeoPreview::_open(const Item &p_item, String &r_error) {
 		}
 	}
 
+	bool plays = false;
 	_walk(content, [&](Node *p_each) {
 		AnimationMixer *mixer = Object::cast_to<AnimationMixer>(p_each);
 		if (!scripts) {
@@ -862,8 +952,23 @@ bool NeoPreview::_open(const Item &p_item, String &r_error) {
 		if (autoplayer && !scripts && !String(autoplayer->get_autoplay()).is_empty()) {
 			autoplayer->play(autoplayer->get_autoplay());
 			timed = timed || p_item.moments[0].time > 0.0;
+			plays = true;
 		}
 	});
+
+	// Many effects wait for a script to start them.
+	const Emission emission = _emission_of(shown);
+	started = emission.count > 0 && emission.emitting == 0 && !plays && !scripts && (!animations || p_item.animation == PARTICLES_CLIP);
+	if (started) {
+		_walk_shown(shown, [](Node *p_each) {
+			_emit<GPUParticles3D>(p_each);
+			_emit<CPUParticles3D>(p_each);
+			_emit<GPUParticles2D>(p_each);
+			_emit<CPUParticles2D>(p_each);
+		});
+	}
+	// A burst shows best while it is young.
+	show_at = emission.count == 0 || emission.endless ? PARTICLES_AT : MIN(PARTICLES_AT, emission.lifetime * 0.4);
 	return true;
 }
 
@@ -882,6 +987,9 @@ void NeoPreview::_close() {
 }
 
 bool NeoPreview::_start_clip(const Clip &p_clip) {
+	if (p_clip.animation.is_null() && p_clip.sprite_animation == StringName()) {
+		return true; // The particles were started with the scene.
+	}
 	if (p_clip.animation.is_null()) {
 		sprite = ObjectDB::get_instance<Node>(p_clip.mixer);
 		sprite_animation = p_clip.sprite_animation;
@@ -920,7 +1028,7 @@ Array NeoPreview::_missing_tracks(const Clip &p_clip, int &r_count) const {
 	if (animation.is_null() || !root) {
 		return missing;
 	}
-	HashSet<String> seen;
+	HashSet<String> listed;
 	for (int i = 0; i < animation->get_track_count(); i++) {
 		const NodePath path = animation->track_get_path(i);
 		const Animation::TrackType type = animation->track_get_type(i);
@@ -939,8 +1047,8 @@ Array NeoPreview::_missing_tracks(const Clip &p_clip, int &r_count) const {
 		}
 		if (!good) {
 			r_count++;
-			if (!seen.has(String(path)) && missing.size() < 8) {
-				seen.insert(String(path));
+			if (!listed.has(String(path)) && missing.size() < 8) {
+				listed.insert(String(path));
 				missing.push_back(String(path));
 			}
 		}
@@ -951,6 +1059,10 @@ Array NeoPreview::_missing_tracks(const Clip &p_clip, int &r_count) const {
 /* Measuring */
 
 void NeoPreview::_add_box(const Transform3D &p_transform, const AABB &p_box) {
+	// Particles that have not been emitted have bounds from here to infinity.
+	if (!p_transform.is_finite() || !p_box.is_finite() || p_box.get_longest_axis_size() > 1e6) {
+		return;
+	}
 	for (int i = 0; i < 8; i++) {
 		points.push_back(p_transform.xform(p_box.get_endpoint(i)));
 	}
@@ -998,7 +1110,7 @@ void NeoPreview::_add_skinned(MeshInstance3D *p_instance) {
 }
 
 void NeoPreview::_measure_3d(Node *p_node) {
-	_walk(p_node, [&](Node *p_each) {
+	_walk_shown(p_node, [&](Node *p_each) {
 		GeometryInstance3D *geometry = Object::cast_to<GeometryInstance3D>(p_each);
 		if (!geometry || !geometry->is_visible_in_tree() || geometry->get_cast_shadows_setting() == GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY) {
 			return;
@@ -1021,7 +1133,7 @@ void NeoPreview::_measure_3d(Node *p_node) {
 }
 
 void NeoPreview::_measure_2d(Node *p_node) {
-	_walk(p_node, [&](Node *p_each) {
+	_walk_shown(p_node, [&](Node *p_each) {
 		CanvasItem *item = Object::cast_to<CanvasItem>(p_each);
 		if (!item || !item->is_visible_in_tree() || (kind == KIND_2D && item->get_canvas_layer_node())) {
 			return;
@@ -1070,7 +1182,7 @@ void NeoPreview::_look() {
 		Rect2i found;
 		for (int y = 0; y < size.y; y++) {
 			for (int x = 0; x < size.x; x++, pixel += 3) {
-				if (Math::abs(pixel[0] - back.r * 255) + Math::abs(pixel[1] - back.g * 255) + Math::abs(pixel[2] - back.b * 255) > 24) {
+				if (Math::abs(pixel[0] - back.r * 255) + Math::abs(pixel[1] - back.g * 255) + Math::abs(pixel[2] - back.b * 255) > 12) {
 					const Rect2i one(x, y, 1, 1);
 					found = found.has_area() ? found.merge(one) : one;
 				}
@@ -1167,34 +1279,29 @@ void NeoPreview::_light_stage() {
 		camera->set_environment(environment);
 	}
 
-	DirectionalLight3D *key = memnew(DirectionalLight3D);
-	key->set_shadow(true);
-	key->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, radius * 14.0);
-	viewports[0]->add_child(key);
-	key->set_global_transform(Transform3D(Basis::looking_at(Vector3(-0.7, -1, -1))));
-	DirectionalLight3D *fill = memnew(DirectionalLight3D);
-	fill->set_color(Color(0.4, 0.42, 0.5));
-	viewports[0]->add_child(fill);
-	fill->set_global_transform(Transform3D(Basis::looking_at(Vector3(1, -0.4, 0.6))));
+	_add_lights(viewports[0], radius);
 
 	// Most models stand on the origin.
 	double level = Math::abs(box.position.y) < box.size.y * 0.25 ? 0.0 : double(box.position.y);
 	if (seen_radius > 0.0) {
 		level = box.position.y <= 0.0 && box.get_end().y >= 0.0 ? 0.0 : double(box.get_center().y) - seen_radius;
 	}
-	grid_step = 1.0;
-	while (grid_step > radius) {
-		grid_step /= 10.0;
+	// A round number of 1, 2 or 5, with two to five lines from the middle to the edge.
+	const double decade = Math::pow(10.0, Math::floor(Math::log(radius / 5.0) / Math::log(10.0)));
+	grid_step = decade * 10.0;
+	for (const double factor : { 5.0, 2.0, 1.0 }) {
+		if (decade * factor >= radius / 5.0) {
+			grid_step = decade * factor;
+		}
 	}
-	while (grid_step < radius / 10.0) {
-		grid_step *= 10.0;
-	}
+	grid_step = Math::snapped(grid_step, decade);
 	Ref<Shader> shader;
 	shader.instantiate();
 	shader->set_code(GRID_SHADER);
 	Ref<ShaderMaterial> material;
 	material.instantiate();
 	material->set_shader(shader);
+	material->set_render_priority(Material::RENDER_PRIORITY_MIN); // Under all else that is transparent.
 	material->set_shader_parameter("spacing", grid_step);
 	material->set_shader_parameter("radius", radius * 5.0);
 	material->set_shader_parameter("middle", box.get_center());
@@ -1316,7 +1423,7 @@ void NeoPreview::_begin_pass(Phase p_phase) {
 			return;
 		}
 		if (item.moments[0].time < 0.0) {
-			item.moments.write[0].time = timed ? PARTICLES_AT : 0.0;
+			item.moments.write[0].time = timed ? show_at : 0.0;
 		}
 		if (animations) {
 			Vector<Clip> clips;
@@ -1325,6 +1432,13 @@ void NeoPreview::_begin_pass(Phase p_phase) {
 			if (!clips_path.is_empty() && !_add_clips(clips_path, clips, error)) {
 				_fail(error);
 				return;
+			}
+			if (clips.is_empty()) {
+				Clip clip;
+				clip.name = PARTICLES_CLIP;
+				clip.length = known.is_empty() ? 0.0 : double(Dictionary(known[0])["length"]);
+				clip.loops = !known.is_empty() && bool(Dictionary(known[0])["loops"]);
+				clips.push_back(clip);
 			}
 			for (const Clip &clip : clips) {
 				if (clip.name != item.animation) {
@@ -1358,8 +1472,9 @@ void NeoPreview::_begin_pass(Phase p_phase) {
 							// Shared clips often move bones that a model does without.
 							if (all) {
 								problems.push_back(text);
-							} else {
-								notes.push_back(text);
+							} else if (!missing_noted) {
+								missing_noted = true;
+								notes.push_back(text + (items.size() > 1 ? " \"missing\" lists them for each animation." : ""));
 							}
 						}
 					}
@@ -1400,9 +1515,11 @@ void NeoPreview::_begin_pass(Phase p_phase) {
 			for (int v = 0; v < views.size() && !points.is_empty(); v++) {
 				_place_camera(cameras[v], views[v], Size2(1, 1));
 				if (looking) {
-					// The scene's own things are not lit yet, which is enough to find them.
 					viewports[v]->set_size(Size2i(LOOK_SIZE, LOOK_SIZE));
 					cameras[v]->set_environment(_stage_environment());
+					if (v == 0) {
+						_add_lights(viewports[0], cameras[0]->get_far());
+					}
 					seen.push_back(Rect2());
 					seen_from.push_back(cameras[v]->get_global_transform());
 					const Vector2 depth(cameras[v]->get_near(), cameras[v]->get_far());
@@ -1545,6 +1662,9 @@ void NeoPreview::_describe_item() {
 	if (timed) {
 		entry["played"] = true;
 	}
+	if (started) {
+		entry["emission_started"] = true;
+	}
 }
 
 void NeoPreview::_next_item() {
@@ -1671,6 +1791,7 @@ bool NeoPreview::begin(SceneTree *p_tree, const Dictionary &p_params) {
 	known = Array();
 	problems = Array();
 	notes = Array();
+	missing_noted = false;
 	bone_bounds.clear();
 	started_msec = OS::get_singleton()->get_ticks_msec();
 
