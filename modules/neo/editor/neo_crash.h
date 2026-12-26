@@ -41,6 +41,7 @@ public:
 	// name of the command that runs.
 	static void set_phase(const String &p_phase);
 
+	static String current_file(); // What this thread is loading, checking or importing.
 	static bool is_skipped(const String &p_path, const char *p_kind);
 	static Vector<Skip> get_skips();
 	// The text for a skipped file in a list of errors.

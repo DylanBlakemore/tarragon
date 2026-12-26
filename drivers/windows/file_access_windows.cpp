@@ -36,6 +36,7 @@
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 
+#include <fcntl.h>
 #include <io.h>
 #include <share.h> // _SH_DENYNO
 #include <shlwapi.h>
@@ -215,6 +216,35 @@ Error FileAccessWindows::open_internal(const String &p_path, int p_mode_flags) {
 		path = tmpfile;
 	}
 
+#ifdef TOOLS_ENABLED
+	if (p_mode_flags == READ) {
+		// neo: a file that the editor reads can be written, replaced and deleted by
+		// others meanwhile. _wfsopen() cannot ask for the last two, and the mode
+		// below makes every program that writes the file fail for that moment.
+		f = nullptr;
+		HANDLE handle = CreateFileW((LPCWSTR)(path.utf16().get_data()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (handle == INVALID_HANDLE_VALUE) {
+			const DWORD error = GetLastError();
+			last_error = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ERR_FILE_NOT_FOUND : ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		const int descriptor = _open_osfhandle((intptr_t)handle, _O_RDONLY | _O_BINARY);
+		if (descriptor == -1) {
+			CloseHandle(handle);
+			last_error = ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		f = _fdopen(descriptor, "rb");
+		if (!f) {
+			::_close(descriptor);
+			last_error = ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		last_error = OK;
+		flags = p_mode_flags;
+		return OK;
+	}
+#endif
 	f = _wfsopen((LPCWSTR)(path.utf16().get_data()), mode_string, is_backup_save_enabled() ? ((p_mode_flags == READ) ? _SH_DENYWR : _SH_DENYRW) : _SH_DENYNO);
 
 	if (f == nullptr) {

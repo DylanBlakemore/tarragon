@@ -10,8 +10,10 @@
 #include "neo_guard.h"
 #include "neo_index.h"
 #include "neo_project_lock.h"
+#include "neo_read_ahead.h"
 #include "neo_script_check.h"
 #include "neo_server.h"
+#include "neo_shader_check.h"
 #include "neo_table.h"
 #include "neo_watcher.h"
 
@@ -48,6 +50,7 @@ class NeoOwner : public EditorPlugin {
 		String kind;
 		String path;
 		String detail;
+		String file; // For an engine error: what was being loaded, checked or imported.
 	};
 
 	struct Diagnostic {
@@ -65,6 +68,9 @@ class NeoOwner : public EditorPlugin {
 		bool full_scan = false;
 		bool check_all = false;
 		bool check_queued = false;
+		bool check_resources_queued = false; // Once the scripts are done, as they decide which.
+		int scripts_queued = 0; // By a check. The rest had one that still stands.
+		int resources_queued = 0;
 		bool want_warnings = false;
 		uint64_t flush_id = 0;
 		bool flushed = false; // The watcher has delivered everything written before this request.
@@ -147,12 +153,18 @@ class NeoOwner : public EditorPlugin {
 	// What the last check of each script found out about it. A script is checked
 	// again when one it uses changes in a way it can see.
 	struct ScriptFacts {
-		uint32_t interface_hash = 0;
+		uint32_t interface_hash = 0; // Of the last version that could be used.
+		bool unusable = false; // The version on disk does not parse. The scripts that use it wait for one that does.
 		HashSet<String> used;
+		HashSet<String> bases;
+		uint32_t scene_hash = 0;
+		bool is_tool = false;
 		uint64_t modified = 0;
 	};
 	NeoScriptCheck script_check;
 	HashMap<String, ScriptFacts> script_facts;
+	HashSet<String> unusable_scripts;
+	HashSet<String> waiting_scripts; // Due for a check, and one of the above is in the way.
 	HashSet<String> changed_scripts; // Changed on disk and not checked since.
 	HashSet<String> lost_paths; // Gone since the last scan.
 	HashMap<String, int> notices; // How often a script made others be checked since the last scan.
@@ -165,6 +177,15 @@ class NeoOwner : public EditorPlugin {
 	uint64_t last_check_msec = 0;
 	uint64_t last_check_count = 0;
 	bool inflight_blind = false; // The scan was not told which files changed.
+
+	// Shaders that do not compile, by the .gdshader file.
+	HashMap<String, NeoShaderCheck::Result> shader_errors;
+	HashSet<String> shader_queue;
+	bool shaders_known = false; // All of them were queued once.
+	void _queue_shaders();
+	void _after_scan_shaders();
+	void _process_shaders();
+	void _append_shader_errors(Array &r_errors) const;
 
 	/* Stage 2: safe writes and canonical form (neo_owner_guard.cpp) */
 
@@ -186,7 +207,20 @@ class NeoOwner : public EditorPlugin {
 
 	List<String> resource_queue;
 	HashSet<String> resource_queued;
-	List<Ref<Resource>> resources_held; // The last files checked, see _process_resources().
+	List<Ref<Resource>> resources_held; // Files that were checked, with all they load. See _process_resources().
+	uint64_t held_memory_before = 0;
+	uint64_t held_memory_max = 0;
+	// Files whose last check still stands, and what has changed since those checks.
+	// The changes are followed to the files they reach when a check asks.
+	HashSet<String> resources_checked;
+	HashSet<String> changed_since_checks;
+	HashMap<String, uint32_t> scene_hash_at_checks; // Of the scripts that were checked again since.
+	bool checks_outdated = false; // All of them.
+	NeoReadAhead read_ahead;
+	void _read_resources_ahead();
+	void _hold_resource(const Ref<Resource> &p_resource);
+	void _release_resources();
+	void _drop_outdated_checks();
 	HashMap<String, ResourceState> resource_states;
 	// Files the owner wrote itself while formatting. Their watcher events are not changes.
 	HashMap<String, String> own_writes;
@@ -532,6 +566,53 @@ class NeoOwner : public EditorPlugin {
 	String _memory_text(const Run &p_run) const;
 	static Dictionary _memory_status();
 
+	/* Stage 10: checks of a commit or the git index (neo_owner_tree.cpp) */
+
+	struct TreeCheck {
+		uint64_t client = 0;
+		Variant id;
+		int64_t pid = 0; // 0 when no script or shader has to be checked again.
+		String dir;
+		uint64_t started_msec = 0;
+		bool timed_out = false;
+		Dictionary answer;
+		Array reference_errors;
+		Array warnings;
+		HashSet<String> changed; // By the tree, against the one before it.
+		HashSet<String> hidden; // On disk and not in the tree.
+		HashSet<String> not_imported;
+		// The tree before this one, to tell which errors it has as well.
+		String base; // Empty for a first commit.
+		String prefix; // Of the project in its repository.
+		HashMap<String, char32_t> changes;
+		HashMap<String, String> view; // Where the process reads a file whose version differs from the disk.
+		Dictionary spec;
+		HashSet<String> unknown_at_base;
+		uint64_t asked_msec = 0;
+		bool at_base = false;
+		bool has_found = false;
+		Dictionary found;
+		Dictionary found_at_base;
+		HashSet<String> names_gone; // Classes and autoloads that only the tree before it has.
+	};
+	Vector<TreeCheck> tree_checks;
+	uint64_t next_tree_check = 1;
+	static void _forget_git_environment();
+	Dictionary _op_check_tree(PendingSync &r_sync);
+	void _process_tree_checks();
+	struct TreeError {
+		String path;
+		int line = -1;
+		int column = -1;
+		String message;
+		bool ours = false;
+		int users = 0;
+	};
+	void _collect_tree_errors(const TreeCheck &p_check, Vector<TreeError> &r_errors, Array &r_not_imported) const;
+	bool _start_tree_process(TreeCheck &r_check, const String &p_dir, const Dictionary &p_spec);
+	bool _start_base_check(TreeCheck &r_check);
+	void _finish_tree_check(TreeCheck &r_check);
+
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);
 	void _start_serving();
@@ -540,7 +621,7 @@ class NeoOwner : public EditorPlugin {
 	Dictionary _read_endpoint() const;
 	Dictionary _blocking_request(int p_port, const String &p_token, const String &p_method, uint64_t p_timeout_msec) const;
 
-	void _journal(const String &p_kind, const String &p_path, const String &p_detail = String());
+	void _journal(const String &p_kind, const String &p_path, const String &p_detail = String(), const String &p_file = String());
 	void _drain_staged_errors();
 	void _drain_watcher();
 	void _mark_dirty(const String &p_path);
@@ -556,6 +637,10 @@ class NeoOwner : public EditorPlugin {
 	void _queue_validation(const String &p_path);
 	void _queue_all_scripts();
 	void _queue_dependents(const String &p_path);
+	int _count_waiting_users(const String &p_path) const;
+	bool _waits_for_another(const String &p_path) const;
+	void _queue_waiting_scripts();
+	void _find_scripts_naming(const HashSet<String> &p_names, Vector<String> &r_paths) const;
 	void _queue_scripts_naming(const HashSet<String> &p_names);
 	void _queue_scripts_preloading(const HashSet<String> &p_paths);
 	void _find_unreported_scripts();

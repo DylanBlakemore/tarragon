@@ -6,6 +6,8 @@
 
 #include "neo_index.h"
 
+#include "neo_read_ahead.h"
+
 #include "neo_crash.h"
 
 #include "core/crypto/crypto_core.h"
@@ -279,6 +281,9 @@ void NeoIndex::_scan_text_resource(const String &p_path, const String &p_text, F
 		}
 		for (int e = section.first_entry; e < section.first_entry + section.entry_count; e++) {
 			const NeoScan::TextEntry &entry = parsed.entries[e];
+			if (entry.value_end - entry.value_start == 4 && p_text.substr(entry.value_start, 4) == "null") {
+				r_file.has_null = true;
+			}
 			for (int k = entry.first_string; k < entry.first_string + entry.string_count; k++) {
 				const NeoScan::TextString &text = parsed.strings[k];
 				if (text.value.length() < 7) {
@@ -400,6 +405,12 @@ void NeoIndex::_scan(const String &p_path, const String &p_text, File &r_file) {
 	}
 }
 
+Vector<NeoIndex::Site> NeoIndex::scan_text(const String &p_path, const String &p_text) {
+	File file;
+	_scan(p_path, p_text, file);
+	return file.sites;
+}
+
 /* Keeping up with the project */
 
 bool NeoIndex::_update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified, bool p_imported) {
@@ -479,7 +490,27 @@ void NeoIndex::_visit(EditorFileSystemDirectory *p_dir, Vector<String> *r_added)
 	}
 }
 
+// The files the first refresh reads, in its order.
+void NeoIndex::_list(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) {
+	if (!p_dir) {
+		return;
+	}
+	for (int i = 0; i < p_dir->get_file_count(); i++) {
+		const String path = p_dir->get_file_path(i);
+		r_paths.push_back(reads_as_text(path) ? path : path + ".import");
+	}
+	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
+		_list(p_dir->get_subdir(i), r_paths);
+	}
+}
+
 void NeoIndex::refresh(Vector<Gone> *r_gone, Vector<String> *r_added) {
+	NeoReadAhead ahead;
+	if (!built) {
+		Vector<String> paths;
+		_list(EditorFileSystem::get_singleton()->get_filesystem(), paths);
+		ahead.start(paths);
+	}
 	for (KeyValue<String, File> &E : files) {
 		E.value.seen = false;
 	}

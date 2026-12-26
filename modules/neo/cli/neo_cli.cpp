@@ -81,10 +81,18 @@ static const char *USAGE =
 		"                    Bring the owner up to date with the files on disk and\n"
 		"                    report what changed: imports, classes, errors. Checks the\n"
 		"                    changed scripts and the scripts that use them.\n"
-		"  check [--warnings] [--retry]\n"
-		"                    sync, then validate every script, scene and resource.\n"
-		"                    A file that crashed the engine is skipped until it\n"
-		"                    changes; --retry tries those again.\n"
+		"  check [--full] [--warnings] [--retry]\n"
+		"                    sync, then validate every script, shader, scene and\n"
+		"                    resource. One that was checked before is checked again\n"
+		"                    when it or something it uses has changed; --full checks\n"
+		"                    them all. A file that crashed the engine is skipped until\n"
+		"                    it changes; --retry tries those again.\n"
+		"  check --staged | --commit <ref>\n"
+		"                    Check what is staged in git, or a commit, in place of the\n"
+		"                    files on disk: scripts, shaders, and references to files\n"
+		"                    that are left out. Exits 1 when the change breaks\n"
+		"                    something, for use in a git hook. Neither the files nor\n"
+		"                    the index are touched.\n"
 		"  fmt [--check] [path ...]\n"
 		"                    sync, then rewrite scenes and resources (.tscn, .tres) in\n"
 		"                    the engine's own form. Paths are files or folders; the\n"
@@ -2717,6 +2725,8 @@ static int run(const std::vector<std::string> &p_args) {
 	bool retry = false;
 	bool recovery = false;
 	std::string since;
+	bool staged = false;
+	std::string commit;
 	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff" || command == "table" || command == "import";
 	std::string stage4_method;
 	std::string stage4_params;
@@ -2744,6 +2754,13 @@ static int run(const std::vector<std::string> &p_args) {
 			fix = true;
 		} else if (word == "--retry") {
 			retry = true;
+		} else if (word == "--staged" && command == "check") {
+			staged = true;
+		} else if (word == "--commit" && command == "check") {
+			if (i + 1 >= words.size()) {
+				return emit_error(EXIT_USAGE, "--commit needs a commit.");
+			}
+			commit = words[++i];
 		} else if (word == "--recovery") {
 			recovery = true;
 		} else if (word == "--permanent") {
@@ -2791,6 +2808,20 @@ static int run(const std::vector<std::string> &p_args) {
 	} else if (command == "sync" || command == "check") {
 		method = command;
 		long_running = true;
+		if (staged && !commit.empty()) {
+			return emit_error(EXIT_USAGE, "--staged and --commit are two different checks. Give one of them.");
+		}
+		if (staged) {
+			add_param("staged", "true");
+			// "git commit -a" and "git commit <file>" stage into an index of their own
+			// and name it to the hook.
+			const std::string index_file = get_env("GIT_INDEX_FILE");
+			if (!index_file.empty()) {
+				add_param("index_file", json_escape(absolute_path(index_file)));
+			}
+		} else if (!commit.empty()) {
+			add_param("commit", json_escape(commit));
+		}
 		if (full) {
 			add_param("full", "true");
 		}

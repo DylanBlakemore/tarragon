@@ -503,6 +503,32 @@ String TextFile::string(int p_section, const String &p_key) const {
 	return only.value;
 }
 
+const TextEntry *find_property(const TextFile &p_file, const String &p_where, const String &p_property) {
+	const bool in_sub_resource = p_where.begins_with("sub_resource ");
+	for (int s = 0; s < p_file.sections.size(); s++) {
+		const TextSection &section = p_file.sections[s];
+		bool found = false;
+		if (in_sub_resource) {
+			found = section.tag == "sub_resource" && p_file.string(s, "id") == p_where.trim_prefix("sub_resource ");
+		} else if (section.tag == "resource") {
+			found = p_where == "resource";
+		} else if (section.tag == "node") {
+			const String parent = p_file.string(s, "parent");
+			const String name = p_file.string(s, "name");
+			found = p_where == (parent.is_empty() ? String(".") : (parent == "." ? name : parent.path_join(name)));
+		}
+		if (!found) {
+			continue;
+		}
+		for (int e = section.first_entry; e < section.first_entry + section.entry_count; e++) {
+			if (!p_file.entries[e].header && p_file.entries[e].key == p_property) {
+				return &p_file.entries[e];
+			}
+		}
+	}
+	return nullptr;
+}
+
 /* Shaders */
 
 Vector<Include> shader_includes(const String &p_source) {

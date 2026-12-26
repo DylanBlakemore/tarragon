@@ -318,7 +318,7 @@ def many_scripts(count=500):
 def check_resend(s):
     h = s.fresh("resend", many_scripts() | {"armed.gd": ARMED_GD, "a_loose.tscn": LOOSE_SCENE, "z_armed.tscn": SCENE % "armed.gd"})
     pid = pid_of(h)
-    running = h.neo_async("check")
+    running = h.neo_async("check", "--full")
     time.sleep(0.15)
     early = running.poll() is not None
     kill(pid)

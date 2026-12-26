@@ -272,6 +272,12 @@ String FileAccess::fix_path(const String &p_path) const {
 					}
 				}
 
+				if (unlikely(NeoHooks::file_view)) { // neo: this process looks at another tree.
+					const String *shown = NeoHooks::file_view->getptr(r_path);
+					if (shown) {
+						return *shown;
+					}
+				}
 				if (r_path.begins_with("res://")) {
 					String resource_path = ProjectSettings::get_singleton()->get_resource_path();
 					if (!resource_path.is_empty()) {
@@ -296,6 +302,12 @@ String FileAccess::fix_path(const String &p_path) const {
 			return r_path;
 		} break;
 		case ACCESS_FILESYSTEM: {
+			if (unlikely(NeoHooks::file_view)) {
+				const String *shown = NeoHooks::file_view->getptr(r_path);
+				if (shown) {
+					return *shown;
+				}
+			}
 			return r_path;
 		} break;
 		case ACCESS_MAX:

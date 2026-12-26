@@ -75,17 +75,20 @@ void NeoOwner::_register_tools() {
 						   "Returns: changed and removed paths, imported files, classes added and removed, and errors (script parse and type errors, failed imports, scenes and resources that do not load or that hold data the engine drops) each with path and message, and line and column where there is one. "
 						   "\"unformatted\" lists changed scenes and resources that are valid and that the engine would write differently. "
 						   "\"restart_needed\" lists changed editor plugins and native libraries that this process cannot take up, and \"restart\" says when it will; a headless owner restarts by itself when nothing runs, and lists them under \"restarted_for\". "
-						   "\"ok\" is false when the project has errors. It validates the scripts that changed, the scripts that use something that changed in them, and the ones that already had errors. A scene broken by a change to a script shows up in neo_check.";
+						   "\"ok\" is false when the project has errors. It validates the scripts that changed, the scripts that use something that changed in them, and the ones that already had errors. The scripts that use one that does not parse wait until it does, and \"users_not_checked\" of its error counts them. A scene broken by a change to a script shows up in neo_check.";
 		tool.input_schema = _schema(properties);
 		tool.method = "sync";
 		server.add_tool(tool);
 
 		properties.erase("since");
+		properties["full"] = _property("boolean", "Check every file again. Without it a file that was checked before is looked at again when it, or something it uses, has changed.");
 		properties["retry"] = _property("boolean", "Also try the files again that were skipped because they crashed the engine.");
+		properties["staged"] = _property("boolean", "Check what is staged in git, in place of the files on disk: scripts, shaders, and references to files that are not staged. \"errors\" has what this change breaks, \"other_errors\" what was broken before it.");
+		properties["commit"] = _property("string", "The same for a commit: a hash, a branch or HEAD.");
 		tool.name = "neo_check";
 		tool.title = "Check every script";
 		tool.description = "Sync, then validate every script and load every scene and resource in the project. Use it before you call work done, and after a change to a class, signal, node or property that scenes and resources use. "
-						   "Returns the same report as neo_sync with the errors of the whole project.";
+						   "Returns the same report as neo_sync with the errors of the whole project. The first one in a large project takes minutes, later ones look only at what changed since.";
 		tool.input_schema = _schema(properties);
 		tool.method = "check";
 		server.add_tool(tool);

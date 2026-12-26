@@ -71,6 +71,7 @@ public:
 		ResourceUID::ID uid = ResourceUID::INVALID_ID; // What the file itself declares.
 		Vector<Site> sites;
 		Vector<Problem> problems; // An id used twice inside the file.
+		bool has_null = false; // A scene or resource in which some property is null.
 		bool seen = false;
 	};
 
@@ -88,6 +89,7 @@ private:
 	int files_read = 0;
 
 	void _visit(EditorFileSystemDirectory *p_dir, Vector<String> *r_added);
+	static void _list(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths);
 	bool _update(const String &p_path, ResourceUID::ID p_uid, uint64_t p_modified, bool p_imported = false);
 	static void _scan(const String &p_path, const String &p_text, File &r_file);
 	static void _scan_script(const String &p_path, const String &p_text, File &r_file);
@@ -117,6 +119,9 @@ public:
 
 	// The text to write at a site so that, held by p_holder, it names p_target.
 	static String spell(const Site &p_site, const String &p_holder, const String &p_target);
+
+	// The sites in a text that is not, or not yet, the content of p_path.
+	static Vector<Site> scan_text(const String &p_path, const String &p_text);
 
 	static String role_name(Site::Role p_role);
 	static bool reads_as_text(const String &p_path);

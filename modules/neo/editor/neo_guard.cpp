@@ -204,8 +204,8 @@ void _hook_load_issue(const String &p_file, const char *p_kind, const String &p_
 	if (state->collecting) {
 		state->collected.push_back(issue);
 	}
-	if (p_file.is_empty() || p_file == state->probe_path) {
-		return;
+	if (p_file.is_empty() || p_file == state->probe_path || issue.kind == NEO_LOSS_NULL_VALUE) {
+		return; // A save loses nothing when null goes.
 	}
 	Vector<NeoGuard::Issue> &list = _is_instance_kind(issue) ? state->instance_issues[p_file] : state->parse_issues[p_file];
 	for (const NeoGuard::Issue &known : list) {
@@ -362,6 +362,9 @@ String NeoGuard::Issue::message() const {
 
 	if (kind == NEO_LOSS_UNKNOWN_PROPERTY) {
 		return vformat("%s has no property \"%s\". The value is ignored on load and dropped by the next save.", subject, detail);
+	}
+	if (kind == NEO_LOSS_NULL_VALUE) {
+		return vformat("%s stores null for \"%s\", and that type has no null. Remove the line to get the default. \"neo doctor --fix\" does it.", subject, detail);
 	}
 	if (kind == NEO_LOSS_VANISHED_NODE) {
 		return vformat("Node \"%s\" is changed here, and the instanced scene no longer has it. The changes are dropped by the next save.", where);

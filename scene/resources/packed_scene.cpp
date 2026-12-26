@@ -575,9 +575,9 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 
 						if (set_valid) {
 							node->set(snames[nprops[j].name], value, &valid);
-							if (!valid && NeoHooks::load_issue) {
-								// neo: the node has no such property, so the value is gone after the next save.
-								NeoHooks::load_issue(get_path(), NEO_LOSS_UNKNOWN_PROPERTY, i == 0 ? String(".") : String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), String(snames[nprops[j].name]));
+							if ((!valid || value.get_type() == Variant::NIL) && NeoHooks::load_issue) {
+								// neo: the node has no such property, or null is not a value it can have.
+								NeoHooks::report_value_set(get_path(), node, i == 0 ? String(".") : String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), snames[nprops[j].name], value, valid);
 							}
 						}
 						if (p_edit_state == GEN_EDIT_STATE_INSTANCE && value.get_type() != Variant::OBJECT) {

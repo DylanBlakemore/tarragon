@@ -2059,6 +2059,14 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 		} else if (arg == "--neo-hidden") { // neo: the main window is created and never shown.
 			NeoHooks::hidden_window = true;
+		} else if (arg == "--neo-tree") { // neo: checks a commit or the git index, and ends.
+			if (!N || !NeoHooks::load_file_view(N->get().path_join("view.txt"))) {
+				OS::get_singleton()->print("Missing or unreadable <dir> argument for --neo-tree <dir>.\n");
+				goto error;
+			}
+			NeoHooks::tree_dir = N->get();
+			NeoHooks::unattended = true;
+			N = N->next();
 		} else if (arg == "--neo-run" || arg == "--neo-user-dir" || arg == "--neo-shader-cache") { // neo: a run started by the project's owner (modules/neo/runtime).
 			if (N) {
 				if (arg == "--neo-shader-cache") {
@@ -2373,7 +2381,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	if (main_args.is_empty() && String(GLOBAL_GET("application/run/main_scene")) == "") {
 #ifdef TOOLS_ENABLED
-		if (!editor && !project_manager) {
+		if (!editor && !project_manager && NeoHooks::tree_dir.is_empty()) {
 #endif
 			const String error_msg = "Error: Can't run project: no main scene defined in the project.\n";
 			OS::get_singleton()->print("%s", error_msg.utf8().get_data());

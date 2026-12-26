@@ -176,7 +176,7 @@ class NeoInterfaceHash {
 			} break;
 			case ClassNode::Member::VARIABLE: {
 				m._add_type(p_member.variable->type_constraint);
-				m._add(uint32_t(p_member.variable->is_static));
+				m._add(uint32_t(p_member.variable->is_static) | uint32_t(p_member.variable->exported) << 1);
 				m._add(uint32_t(p_member.variable->property));
 			} break;
 			case ClassNode::Member::ENUM: {
@@ -196,6 +196,17 @@ class NeoInterfaceHash {
 	}
 
 public:
+	static uint32_t of_variables(const ClassNode *p_class) {
+		NeoInterfaceHash c;
+		for (const ClassNode::Member &member : p_class->members) {
+			if (member.type == ClassNode::Member::VARIABLE) {
+				c._add(_member(member));
+				c._add_property(member.variable->export_info);
+			}
+		}
+		return c.h;
+	}
+
 	static uint32_t of_class(const ClassNode *p_class) {
 		NeoInterfaceHash c;
 		c._add(p_class->identifier ? String(p_class->identifier->name) : String());
@@ -273,7 +284,7 @@ bool NeoScriptCheck::check(const String &p_source, const String &p_path, List<Ed
 				// A member that does not resolve is an error in its users too.
 				hash = hash_murmur3_one_32(error.message.hash(), hash);
 			}
-			r_facts.interface_hash = hash_fmix32(hash);
+			r_facts.interface_hash = inherits ? MAX(hash_fmix32(hash), 1u) : 0;
 
 			if (inherits) {
 				err = analyzer.resolve_body();
@@ -282,7 +293,7 @@ bool NeoScriptCheck::check(const String &p_source, const String &p_path, List<Ed
 				}
 			}
 		} else {
-			r_facts.interface_hash = 0; // Nothing in the file can be used.
+			r_facts.interface_hash = 0;
 		}
 
 #ifdef DEBUG_ENABLED
@@ -348,7 +359,17 @@ bool NeoScriptCheck::check(const String &p_source, const String &p_path, List<Ed
 			}
 		}
 		if (err == OK || parser.head) {
-			_add_chain(parser.head, r_facts.used);
+			_add_chain(parser.head, r_facts.bases);
+			for (const String &path : r_facts.bases) {
+				r_facts.used.insert(path);
+			}
+			r_facts.bases.erase(p_path);
+		}
+		r_facts.is_tool = parser.is_tool();
+		if (r_facts.is_tool || r_facts.interface_hash == 0) {
+			r_facts.scene_hash = p_source.hash();
+		} else {
+			r_facts.scene_hash = hash_murmur3_one_32(uint32_t(err == OK), NeoInterfaceHash::of_variables(parser.head));
 		}
 		r_facts.used.erase(p_path);
 

@@ -226,6 +226,9 @@ String NeoOwner::_restart_blocker() const {
 	if (!run_waiters.is_empty() || !test_requests.is_empty()) {
 		return "Tests or a preview are running. The first command after them restarts the owner.";
 	}
+	if (!tree_checks.is_empty()) {
+		return "A commit is being checked. The first command after it restarts the owner.";
+	}
 	for (const PendingSync &sync : pending) {
 		if (sync.op_done) {
 			return vformat("\"%s\" is being finished. The next command restarts the owner.", sync.op);

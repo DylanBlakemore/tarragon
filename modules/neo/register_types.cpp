@@ -18,6 +18,7 @@
 #ifdef TOOLS_ENABLED
 #include "editor/neo_import_store.h"
 #include "editor/neo_owner.h"
+#include "editor/neo_tree_check.h"
 
 #include "editor/plugins/editor_plugin.h"
 #endif
@@ -40,6 +41,11 @@ void initialize_neo_module(ModuleInitializationLevel p_level) {
 		if (!NeoHooks::run_spec.is_empty()) {
 			NeoRunDriver::create();
 		}
+#ifdef TOOLS_ENABLED
+		if (!NeoHooks::tree_dir.is_empty()) {
+			NeoTreeCheck::create();
+		}
+#endif
 	}
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {

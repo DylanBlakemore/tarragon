@@ -8,8 +8,10 @@
 
 #include "core/error/error_list.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "core/variant/variant.h"
 
@@ -88,9 +90,9 @@ struct NeoHooks {
 	// (p_removed). The first is called from the scan thread.
 	static void (*scan_identity)(const String &p_path, bool p_removed);
 
-	// When set, the text resource saver writes its next file here in place of
-	// the path it was given, while naming the given path in the content.
-	static String text_save_redirect;
+	// When set, the text resource saver appends to this in place of writing the
+	// path it was given. The text is the one that path would get.
+	static LocalVector<uint8_t> *text_save_buffer;
 
 	// The text of project.godot as it was read at startup, which is before any
 	// module exists to take config_loading.
@@ -121,6 +123,14 @@ struct NeoHooks {
 	static String cache_dir; // Shader and pipeline caches that runs share, when set.
 	// --neo-run <file>: the description of the run this process is.
 	static String run_spec;
+	// --neo-tree <dir>: this process checks a commit or the git index, and ends
+	// (modules/neo/editor/neo_tree_check.h).
+	static String tree_dir;
+	// Files that are read from another place than their own, by res:// path and by
+	// the absolute path of project.godot. A file that is to seem missing leads to a
+	// path that does not exist. Filled before anything is read, and not changed after.
+	static HashMap<String, String> *file_view;
+	static bool load_file_view(const String &p_path);
 	// Called during startup of a game process, with one of the NEO_STAGE_* values.
 	static void (*game_stage)(int p_stage);
 
@@ -135,6 +145,10 @@ struct NeoHooks {
 	// The outputs and the .import file are on disk.
 	static void (*import_done)(NeoImportJob &r_job, const Vector<String> &p_outputs);
 	static void (*import_batch_ended)();
+
+	// A loader has set a property of p_object to the value p_file holds for it.
+	// Reports a property that is not there, and null where the type has none.
+	static void report_value_set(const String &p_file, Object *p_object, const String &p_where, const StringName &p_name, const Variant &p_value, bool p_valid);
 
 	static void report_load_issue(const String &p_file, const char *p_kind, const String &p_where, const String &p_detail) {
 		if (load_issue) {
@@ -224,3 +238,4 @@ public:
 #define NEO_LOSS_VANISHED_PARENT "vanished_parent"
 #define NEO_LOSS_NAME_CLASH "name_clash"
 #define NEO_LOSS_MISSING_DEPENDENCY "missing_dependency"
+#define NEO_LOSS_NULL_VALUE "null_value" // p_detail is "name: type".

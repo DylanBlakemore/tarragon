@@ -27,6 +27,7 @@ public:
 		String kind;
 		String where; // Node path, or "resource" / "sub_resource <id>".
 		String detail; // Property, node or dependency name.
+		int line = -1; // Where it is known.
 
 		String message() const;
 	};

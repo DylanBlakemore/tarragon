@@ -660,6 +660,8 @@ Dictionary NeoOwner::_run_operation(PendingSync &r_sync) {
 		result = _op_doctor(r_sync.op_params, wrote);
 	} else if (r_sync.op == "rename") {
 		result = _op_rename(r_sync.op_params, wrote);
+	} else if (r_sync.op == "check") {
+		result = _op_check_tree(r_sync);
 	} else if (r_sync.op == "run") {
 		result = _op_run(r_sync);
 	} else if (r_sync.op == "test") {

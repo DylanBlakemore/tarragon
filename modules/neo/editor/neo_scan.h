@@ -93,6 +93,10 @@ struct TextFile {
 
 TextFile text(const String &p_source);
 
+// The entry in p_file that sets p_property on what p_where names: a node path
+// from the scene's root ("." is the root), "resource" or "sub_resource <id>".
+const TextEntry *find_property(const TextFile &p_file, const String &p_where, const String &p_property);
+
 /* Shaders */
 
 struct Include {

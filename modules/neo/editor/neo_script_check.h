@@ -26,7 +26,12 @@ class GDScriptParserRef;
 class NeoScriptCheck {
 public:
 	struct Facts {
-		uint32_t interface_hash = 0;
+		uint32_t interface_hash = 0; // 0 when the file does not parse or its base does not resolve: nothing in it can be used.
+		// Covers what the load of a scene or resource depends on: whether the script
+		// compiles, and its variables. All of a tool script, whose code runs then.
+		uint32_t scene_hash = 0;
+		bool is_tool = false;
+		HashSet<String> bases; // Paths of the scripts it extends, all the way up.
 		HashSet<String> used; // Paths of the scripts whose content the check depended on.
 		// The dependents checked so far saw an older version of this file.
 		bool was_outdated = false;

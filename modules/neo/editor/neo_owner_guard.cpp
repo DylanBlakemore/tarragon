@@ -10,13 +10,17 @@
 
 #include "neo_owner.h"
 
+#include "neo_system.h"
+
 #include "core/config/project_settings.h"
+#include "core/crypto/crypto_core.h"
 #include "core/input/input_map.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
+#include "core/os/memory.h"
 #include "core/os/os.h"
 #include "core/variant/variant_parser.h"
 #include "editor/editor_data.h"
@@ -37,7 +41,11 @@
 // Time per frame spent checking resources, as for script validation.
 static const uint64_t RESOURCE_BUDGET_USEC = 8000;
 static const uint64_t RESOURCE_BUDGET_WAITING_USEC = 100000;
-static const int RESOURCES_HELD = 64;
+// What the files held during a check may take, in MiB: a quarter of the memory
+// that is free as it starts, between these two.
+static const int64_t HELD_MIN_MB = 512;
+static const int64_t HELD_MAX_MB = 4096;
+static const int64_t FREE_MIN_MB = 2048; // Nothing is held while the system has less.
 static const int REFUSALS_SHOWN = 8;
 
 NeoOwner *NeoOwner::serving_owner = nullptr;
@@ -143,7 +151,9 @@ void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report)
 		_add_issue(r_report.issues, p_path, "load_failed", "resource", "The file could not be read.");
 		return;
 	}
-	r_report.disk_md5 = FileAccess::get_md5(p_path);
+	uint8_t digest[16];
+	CryptoCore::md5(disk.ptr(), disk.size(), digest);
+	r_report.disk_md5 = String::hex_encode_buffer(digest, 16); // As FileAccess::get_md5() gives it.
 	r_report.has_comments = _has_comment_lines(String::utf8((const char *)disk.ptr(), disk.size()));
 
 	int errors_before = 0;
@@ -155,12 +165,7 @@ void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report)
 	NeoGuard::begin_collect(p_path);
 
 	Ref<Resource> resource = ResourceLoader::load(p_path, "", ResourceFormatLoader::CACHE_MODE_IGNORE, &err);
-	if (resource.is_valid() && !resource_queue.is_empty()) {
-		resources_held.push_back(resource);
-		if (resources_held.size() > RESOURCES_HELD) {
-			resources_held.pop_front();
-		}
-	}
+	_hold_resource(resource);
 	Ref<Resource> to_save = resource;
 	Vector<NeoGuard::Issue> dropped;
 
@@ -229,6 +234,16 @@ void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report)
 		}
 	}
 	r_report.issues.append_array(dropped);
+	NeoScan::TextFile parsed;
+	for (NeoGuard::Issue &issue : r_report.issues) {
+		if (issue.kind == NEO_LOSS_NULL_VALUE) {
+			if (parsed.sections.is_empty()) {
+				parsed = NeoScan::text(String::utf8((const char *)disk.ptr(), disk.size()));
+			}
+			const NeoScan::TextEntry *entry = NeoScan::find_property(parsed, issue.where, issue.detail.get_slice(": ", 0));
+			issue.line = entry ? entry->line : -1;
+		}
+	}
 
 	if (to_save.is_null()) {
 		String cause;
@@ -251,18 +266,15 @@ void NeoOwner::_inspect_resource(const String &p_path, ResourceReport &r_report)
 	}
 	// The saver is called directly: this is a question about the file, and
 	// nothing that follows a save in the editor applies to it.
-	const String scratch = data_dir.path_join("canonical.tmp");
-	NeoHooks::text_save_redirect = scratch;
+	LocalVector<uint8_t> text;
+	NeoHooks::text_save_buffer = &text;
 	const Error save_err = ResourceFormatSaverText::singleton->save(to_save, p_path, 0);
-	NeoHooks::text_save_redirect = String();
+	NeoHooks::text_save_buffer = nullptr;
 	if (save_err == OK) {
-		r_report.canonical_bytes = FileAccess::get_file_as_bytes(scratch, &err);
-		r_report.has_canonical = err == OK;
+		r_report.canonical_bytes = Vector<uint8_t>(text);
+		r_report.has_canonical = true;
 		// A checkout that turned line ends into CRLF holds the same file.
 		r_report.canonical = r_report.has_canonical && r_report.canonical_bytes == _without_carriage_returns(disk);
-	}
-	if (FileAccess::exists(scratch)) {
-		DirAccess::remove_absolute(scratch);
 	}
 }
 
@@ -297,6 +309,7 @@ bool NeoOwner::_write_canonical(const String &p_path, const ResourceReport &p_re
 }
 
 void NeoOwner::_check_resource(const String &p_path) {
+	resources_checked.erase(p_path);
 	if (!FileAccess::exists(p_path)) {
 		resource_states.erase(p_path);
 		return;
@@ -308,6 +321,9 @@ void NeoOwner::_check_resource(const String &p_path) {
 		return;
 	}
 
+	if (changed_since_checks.is_empty()) { // Otherwise a later look would not know which version it saw.
+		resources_checked.insert(p_path);
+	}
 	ResourceState state;
 	state.issues = report.issues;
 	state.unformatted = report.issues.is_empty() && report.has_canonical && !report.canonical;
@@ -318,16 +334,135 @@ void NeoOwner::_check_resource(const String &p_path) {
 	}
 }
 
-// Files that are changed together often use the same models and textures. The
-// last ones checked are held until the queue is done, so that what they share
-// is loaded once.
+// The engine frees what a file loaded as soon as nothing uses it. Most files of a
+// project use the same scripts, scenes and textures, so a check that let go of
+// them would load each many times. Files that were checked are held until the
+// queue is done, and the oldest go when they take too much memory.
+void NeoOwner::_hold_resource(const Ref<Resource> &p_resource) {
+	if (p_resource.is_null() || resource_queue.is_empty()) {
+		return;
+	}
+	if (resources_held.is_empty()) {
+		held_memory_before = Memory::get_mem_usage();
+		held_memory_max = uint64_t(CLAMP(NeoSystem::free_memory_mb() / 4, HELD_MIN_MB, HELD_MAX_MB)) << 20;
+	}
+	resources_held.push_back(p_resource);
+	if (resources_held.size() % 32 == 0) {
+		const int64_t free_mb = NeoSystem::free_memory_mb();
+		if (free_mb >= 0 && free_mb < FREE_MIN_MB) {
+			_release_resources();
+			return;
+		}
+	}
+	if (Memory::get_mem_usage() > held_memory_before + held_memory_max) {
+		// Down to three quarters, so that the next file does not lead here again.
+		while (!resources_held.is_empty() && Memory::get_mem_usage() > held_memory_before + held_memory_max / 4 * 3) {
+			resources_held.pop_front();
+		}
+	}
+}
+
+void NeoOwner::_release_resources() {
+	read_ahead.stop();
+	resources_held.clear();
+}
+
+// Has the files in the queue read, with what they load, in the order of the queue.
+void NeoOwner::_read_resources_ahead() {
+	Vector<String> order;
+	HashSet<String> seen;
+	for (const String &queued : resource_queue) {
+		LocalVector<String> open;
+		open.push_back(queued);
+		while (!open.is_empty()) {
+			const String path = open[open.size() - 1];
+			open.resize(open.size() - 1);
+			if (path.is_empty() || seen.has(path)) {
+				continue;
+			}
+			seen.insert(path);
+			order.push_back(path);
+			const NeoIndex::File *file = index.get_file(path);
+			if (!file) {
+				continue;
+			}
+			for (int i = file->sites.size() - 1; i >= 0; i--) {
+				const NeoIndex::Site &site = file->sites[i];
+				if (site.role == NeoIndex::Site::EXT_RESOURCE || site.role == NeoIndex::Site::PRELOAD || site.role == NeoIndex::Site::EXTENDS || site.role == NeoIndex::Site::INCLUDE || site.role == NeoIndex::Site::BINARY) {
+					open.push_back(NeoIndex::resolve(site));
+				}
+			}
+		}
+	}
+	read_ahead.start(order);
+}
+
+// Takes back the checks of files that something changed under: the file, or
+// anything it loads.
+void NeoOwner::_drop_outdated_checks() {
+	if (checks_outdated) {
+		resources_checked.clear();
+	}
+	if (!resources_checked.is_empty() && !changed_since_checks.is_empty()) {
+		HashMap<String, LocalVector<String>> users;
+		for (const KeyValue<String, NeoIndex::File> &E : index.get_files()) {
+			// What a script reads matters to a scene when it changes the script, and
+			// then _validate() has put the script itself on the list.
+			const ScriptFacts *facts = script_facts.getptr(E.key);
+			if (facts && !facts->is_tool) {
+				continue;
+			}
+			for (const NeoIndex::Site &site : E.value.sites) {
+				if (site.role == NeoIndex::Site::STRING || site.role == NeoIndex::Site::MENTION || site.role == NeoIndex::Site::SETTING) {
+					continue; // Not loaded with the file.
+				}
+				const String target = NeoIndex::resolve(site);
+				users[target].push_back(E.key);
+				if (site.kind == NeoIndex::Site::PATH && site.target != target) {
+					users[site.target].push_back(E.key);
+				}
+			}
+		}
+		for (const KeyValue<String, ScriptFacts> &E : script_facts) {
+			for (const String &used : E.value.is_tool ? E.value.used : E.value.bases) {
+				users[used].push_back(E.key);
+			}
+		}
+		LocalVector<String> open;
+		for (const String &path : changed_since_checks) {
+			open.push_back(path);
+		}
+		HashSet<String> seen;
+		while (!open.is_empty()) {
+			const String path = open[open.size() - 1];
+			open.resize(open.size() - 1);
+			if (seen.has(path)) {
+				continue;
+			}
+			seen.insert(path);
+			resources_checked.erase(path);
+			if (path.has_extension("import")) {
+				open.push_back(path.get_basename());
+			}
+			if (const LocalVector<String> *found = users.getptr(path)) {
+				for (const String &user : *found) {
+					open.push_back(user);
+				}
+			}
+		}
+	}
+	changed_since_checks.clear();
+	scene_hash_at_checks.clear();
+	checks_outdated = false;
+}
+
 void NeoOwner::_process_resources() {
 	if (resource_queue.is_empty()) {
 		return;
 	}
 	EditorFileSystem *efs = EditorFileSystem::get_singleton();
 	if (efs->is_scanning() || efs->is_importing()) {
-		resources_held.clear();
+		_release_resources();
 		return;
 	}
 	const uint64_t budget = pending.is_empty() ? RESOURCE_BUDGET_USEC : RESOURCE_BUDGET_WAITING_USEC;
@@ -339,7 +474,7 @@ void NeoOwner::_process_resources() {
 		_check_resource(path);
 	}
 	if (resource_queue.is_empty()) {
-		resources_held.clear();
+		_release_resources();
 	}
 }
 
@@ -354,13 +489,16 @@ void NeoOwner::_append_resource_errors(Array &r_errors) const {
 	for (const String &path : paths) {
 		for (const NeoGuard::Issue &issue : resource_states[path].issues) {
 			Dictionary item;
-			item["kind"] = issue.kind == "load_failed" ? "load" : "loss";
+			const bool null_value = issue.kind == NEO_LOSS_NULL_VALUE;
+			item["kind"] = null_value ? NEO_LOSS_NULL_VALUE : (issue.kind == "load_failed" ? "load" : "loss");
 			item["path"] = path;
-			item["line"] = -1;
+			item["line"] = issue.line;
 			item["column"] = -1;
 			item["message"] = issue.message();
 			if (issue.kind != "load_failed") {
-				item["loss"] = issue.kind;
+				if (!null_value) {
+					item["loss"] = issue.kind;
+				}
 				item["where"] = issue.where;
 				item["detail"] = issue.detail;
 			}

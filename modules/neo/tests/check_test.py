@@ -106,7 +106,7 @@ def try_edit(h, label, edits, expected, removed=(), at_least=False):
         os.remove(os.path.join(h.project, name))
     code, data, _ = h.neo("sync")
     found = listed(data)
-    _, full, _ = h.neo("check")
+    _, full, _ = h.neo("check", "--full")
     complete = listed(full)
     for name, text in before.items():
         if text is None:
@@ -155,7 +155,7 @@ def check_classes(s):
     rows += try_edit(h, "a new base class", swap("child.gd", "extends Base", "extends Node"), ["grandchild.gd"])
     rows += try_edit(h, "an inner class that goes", swap("base.gd", "class Pocket:", "class Bag:"), ["pocket.gd"])
     rows += try_edit(h, "two scripts that use each other", swap("ring_a.gd", "turn(count: int)", "turn(count: int, back: bool)"), ["ring_b.gd", "ring_user.gd"])
-    rows += try_edit(h, "a script that does not parse", {"part.gd": FILES["part.gd"] + "\nfunc broken(:\n"}, ["part.gd", "through.gd"], at_least=True)
+    rows += try_edit(h, "a script that does not parse", {"part.gd": FILES["part.gd"] + "\nfunc broken(:\n"}, ["part.gd"])
     # Both at once: the script that is only named has to be read again.
     both = swap("base.gd", "class Pocket:", "class Purse:\n\tvar size := 3\n\n\nclass Pocket:") | swap("loaded.gd", "BaseScript.new().hit(1)", "BaseScript.Purse.new().size")
     rows += try_edit(h, "a new inner class of a preloaded script", both, [])

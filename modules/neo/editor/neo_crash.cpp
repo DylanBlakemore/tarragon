@@ -106,6 +106,11 @@ static void _write_slot() {
 	_write_region(SLOTS_AT + thread_work.slot * SLOT_SIZE, SLOT_SIZE, text);
 }
 
+String NeoCrash::current_file() {
+	const LocalVector<FileWork> &stack = thread_work.stack;
+	return stack.is_empty() ? String() : stack[stack.size() - 1].path;
+}
+
 static bool _file_work(const String &p_path, const char *p_kind, bool p_begin) {
 	LocalVector<FileWork> &stack = thread_work.stack;
 	if (p_begin) {

@@ -17,6 +17,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "editor/file_system/editor_file_system.h"
@@ -325,6 +326,31 @@ Dictionary NeoOwner::_op_doctor(const Dictionary &p_params, bool &r_wrote) {
 
 		for (const NeoIndex::Problem &problem : file.problems) {
 			add("duplicate_id", true, holder, problem.line, problem.message, false);
+		}
+
+		if (file.has_null) {
+			ResourceReport report;
+			_inspect_resource(holder, report);
+			String text;
+			NeoScan::TextFile parsed;
+			for (const NeoGuard::Issue &issue : report.issues) {
+				if (issue.kind != NEO_LOSS_NULL_VALUE) {
+					continue;
+				}
+				if (text.is_empty() && NeoIndex::read_text(holder, text)) {
+					parsed = NeoScan::text(text);
+				}
+				const NeoScan::TextEntry *entry = NeoScan::find_property(parsed, issue.where, issue.detail.get_slice(": ", 0));
+				Dictionary finding = add(NEO_LOSS_NULL_VALUE, true, holder, issue.line, issue.message(), entry != nullptr);
+				finding["node"] = issue.where;
+				if (entry) {
+					const int start = text.rfind_char('\n', entry->key_start) + 1;
+					const int end = text.find_char('\n', entry->value_end);
+					edit(holder, start, end < 0 ? text.length() : end + 1, String());
+					finding["fix"] = "The line is removed, and the property has its default.";
+					to_fix.push_back(finding);
+				}
+			}
 		}
 	}
 

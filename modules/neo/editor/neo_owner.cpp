@@ -161,6 +161,7 @@ void NeoOwner::_start_serving() {
 	OS::get_singleton()->get_entropy(bytes, sizeof(bytes));
 	token = String::hex_encode_buffer(bytes, sizeof(bytes));
 
+	_forget_git_environment();
 	_register_tools();
 	if (server.listen(token) != OK) {
 		ERR_PRINT("neo: could not open a loopback port. The neo client will not reach this process.");
@@ -351,12 +352,13 @@ Dictionary NeoOwner::_blocking_request(int p_port, const String &p_token, const 
 
 /* Journal */
 
-void NeoOwner::_journal(const String &p_kind, const String &p_path, const String &p_detail) {
+void NeoOwner::_journal(const String &p_kind, const String &p_path, const String &p_detail, const String &p_file) {
 	JournalEntry entry;
 	entry.seq = next_seq++;
 	entry.kind = p_kind;
 	entry.path = p_path;
 	entry.detail = p_detail;
+	entry.file = p_file;
 	journal.push_back(entry);
 	if (journal.size() > JOURNAL_MAX) {
 		journal = journal.slice(JOURNAL_MAX / 2);
@@ -371,6 +373,7 @@ void NeoOwner::_error_handler(void *p_self, const char *p_func, const char *p_fi
 	entry.kind = p_type == ERR_HANDLER_WARNING ? "engine_warning" : "engine_error";
 	entry.path = String::utf8(p_file) + ":" + itos(p_line);
 	entry.detail = (p_errorexp && p_errorexp[0]) ? String::utf8(p_errorexp) : String::utf8(p_error);
+	entry.file = NeoCrash::current_file();
 
 	MutexLock lock(self->staged_mutex);
 	if (self->staged_errors.size() < 2000) {
@@ -386,7 +389,7 @@ void NeoOwner::_drain_staged_errors() {
 		staged_errors.clear();
 	}
 	for (const JournalEntry &entry : staged) {
-		_journal(entry.kind, entry.path, entry.detail);
+		_journal(entry.kind, entry.path, entry.detail, entry.file);
 	}
 }
 
@@ -632,6 +635,7 @@ void NeoOwner::_on_resources_reimported(const Vector<String> &p_resources) {
 		}
 		_journal("imported", path);
 		file_changes++;
+		changed_since_checks.insert(path);
 		reload_resources.insert(path); // For the runs that are live.
 		const String sidecar = path + ".import";
 		if (FileAccess::exists(sidecar)) {
@@ -647,6 +651,14 @@ void NeoOwner::_finish_scan() {
 	notices.clear();
 	if (inflight_blind) {
 		_find_unreported_scripts();
+		checks_outdated = true;
+	}
+	for (const String &path : inflight_paths) {
+		if (path == "res://project.godot" || path.has_extension("gdextension")) {
+			checks_outdated = true;
+		} else if (!DirAccess::exists(path) && !(NeoScriptCheck::handles(path) && FileAccess::exists(path))) {
+			changed_since_checks.insert(path); // _validate() decides about scripts.
+		}
 	}
 
 	// Before anything is loaded or checked again with the help of an old version.
@@ -694,6 +706,7 @@ void NeoOwner::_finish_scan() {
 	}
 	_after_scan_stage2(only_plain);
 	_after_scan_stage3();
+	_after_scan_shaders();
 	_after_scan_stage4();
 	_after_scan_recovery();
 	inflight_paths.clear();
@@ -703,6 +716,8 @@ void NeoOwner::_finish_scan() {
 		_queue_dependents(path);
 		script_facts.erase(path);
 		changed_scripts.erase(path);
+		unusable_scripts.erase(path);
+		waiting_scripts.erase(path);
 	}
 	lost_paths.clear();
 	if (!changed_resources.is_empty() && !only_plain) {
@@ -710,10 +725,8 @@ void NeoOwner::_finish_scan() {
 	}
 
 	// A fix in one script can clear an error reported in another.
-	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
-		if (!only_plain && !E.value.is_empty()) {
-			_queue_validation(E.key);
-		}
+	if (!only_plain) {
+		_queue_waiting_scripts();
 	}
 
 	_update_classes();
@@ -788,8 +801,72 @@ void NeoOwner::_queue_dependents(const String &p_path) {
 	}
 }
 
+// Whether a script that was checked before uses one that cannot be used now,
+// itself or through others.
+bool NeoOwner::_waits_for_another(const String &p_path) const {
+	if (unusable_scripts.is_empty() || !script_facts.has(p_path)) {
+		return false;
+	}
+	HashSet<String> seen;
+	LocalVector<String> open;
+	open.push_back(p_path);
+	while (!open.is_empty()) {
+		const String path = open[open.size() - 1];
+		open.resize(open.size() - 1);
+		const ScriptFacts *facts = script_facts.getptr(path);
+		if (!facts) {
+			continue;
+		}
+		if (path != p_path && facts->unusable && !changed_scripts.has(path) && FileAccess::exists(path)) {
+			return true;
+		}
+		for (const String &used : facts->used) {
+			if (!seen.has(used)) {
+				seen.insert(used);
+				open.push_back(used);
+			}
+		}
+	}
+	return false;
+}
+
+// Those that waited, and those that were looked at meanwhile and have an error.
+void NeoOwner::_queue_waiting_scripts() {
+	for (const String &path : waiting_scripts) {
+		_queue_validation(path);
+	}
+	waiting_scripts.clear();
+	for (const KeyValue<String, Vector<Diagnostic>> &E : script_errors) {
+		if (!E.value.is_empty()) {
+			_queue_validation(E.key);
+		}
+	}
+}
+
+// How many scripts use one that cannot be used now, and were last checked with
+// a version that could.
+int NeoOwner::_count_waiting_users(const String &p_path) const {
+	const ScriptFacts *facts = script_facts.getptr(p_path);
+	int count = 0;
+	if (facts && facts->unusable) {
+		for (const KeyValue<String, ScriptFacts> &E : script_facts) {
+			const Vector<Diagnostic> *known = script_errors.getptr(E.key);
+			count += E.value.used.has(p_path) && (!known || known->is_empty()) ? 1 : 0;
+		}
+	}
+	return count;
+}
+
 // Queues the scripts that contain one of the given names as a whole word.
 void NeoOwner::_queue_scripts_naming(const HashSet<String> &p_names) {
+	Vector<String> found;
+	_find_scripts_naming(p_names, found);
+	for (const String &path : found) {
+		_queue_validation(path);
+	}
+}
+
+void NeoOwner::_find_scripts_naming(const HashSet<String> &p_names, Vector<String> &r_paths) const {
 	Vector<CharString> names;
 	for (const String &name : p_names) {
 		if (!name.is_empty()) {
@@ -803,7 +880,7 @@ void NeoOwner::_queue_scripts_naming(const HashSet<String> &p_names) {
 	_collect_scripts(EditorFileSystem::get_singleton()->get_filesystem(), scripts);
 	for (const String &path : scripts) {
 		if (validate_queued.has(path)) {
-			continue;
+			continue; // Queued already. A command that asks finds the queue empty.
 		}
 		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
 		const uint8_t *begin = bytes.ptr();
@@ -818,7 +895,7 @@ void NeoOwner::_queue_scripts_naming(const HashSet<String> &p_names) {
 				at = std::search(at + 1, end, word, word + length);
 			}
 			if (found) {
-				_queue_validation(path);
+				r_paths.push_back(path);
 				break;
 			}
 		}
@@ -867,6 +944,7 @@ void NeoOwner::_validate(const String &p_path) {
 	const bool changed = changed_scripts.erase(p_path);
 	ScriptLanguage *language = _language_for(p_path);
 	if (!language || !FileAccess::exists(p_path)) {
+		unusable_scripts.erase(p_path);
 		script_errors.erase(p_path);
 		script_warnings.erase(p_path);
 		return;
@@ -899,15 +977,46 @@ void NeoOwner::_validate(const String &p_path) {
 			NeoScriptCheck::Facts found;
 			valid = script_check.check(source, p_path, &script_errors_found, &warnings_found, found);
 
+			// A script that cannot be used would give every script that uses it an
+			// error, each of which takes a new look at this file. The scripts keep
+			// what their last check said, and are checked again once this one has
+			// changed for them.
 			const ScriptFacts *known = script_facts.getptr(p_path);
-			const bool visible = known ? known->interface_hash != found.interface_hash : changed;
+			const bool usable = found.interface_hash != 0;
+			const bool visible = usable && (known ? known->interface_hash != found.interface_hash : changed);
+			const bool keep = known && !usable;
+			const bool mended = known && known->unusable && usable;
 			ScriptFacts &facts = script_facts[p_path];
-			facts.interface_hash = found.interface_hash;
-			facts.used = found.used;
+			const uint32_t *before = scene_hash_at_checks.getptr(p_path);
+			if (!before) {
+				scene_hash_at_checks[p_path] = known ? known->scene_hash : 0;
+				before = scene_hash_at_checks.getptr(p_path);
+			}
+			if (*before != found.scene_hash) {
+				changed_since_checks.insert(p_path);
+			} else {
+				changed_since_checks.erase(p_path); // Back to what the scenes were checked with.
+			}
+			facts.scene_hash = found.scene_hash;
+			facts.is_tool = found.is_tool;
+			if (!keep) {
+				facts.interface_hash = found.interface_hash;
+				facts.used = found.used;
+				facts.bases = found.bases;
+			}
+			facts.unusable = !usable;
+			if (usable) {
+				unusable_scripts.erase(p_path);
+			} else {
+				unusable_scripts.insert(p_path);
+			}
 			facts.modified = modified;
-			if (visible || found.was_outdated) {
+			if (visible || (usable && found.was_outdated)) {
 				script_check.forget(p_path);
 				_queue_dependents(p_path);
+			}
+			if (mended) {
+				_queue_waiting_scripts();
 			}
 		} else {
 			valid = language->get_editor_language()->validate(source, p_path, &script_errors_found, &warnings_found, nullptr, nullptr);
@@ -960,6 +1069,10 @@ void NeoOwner::_process_validation() {
 		const String path = validate_queue.front()->get();
 		validate_queue.pop_front();
 		validate_queued.erase(path);
+		if (!changed_scripts.has(path) && _waits_for_another(path)) {
+			waiting_scripts.insert(path);
+			continue;
+		}
 		_validate(path);
 	}
 	if (validate_queue.is_empty()) {
@@ -967,6 +1080,119 @@ void NeoOwner::_process_validation() {
 		last_check_msec = _now_msec() - check_started_msec;
 		last_check_count = scripts_validated - check_started_count;
 		check_started_msec = 0;
+	}
+}
+
+/* Shaders */
+
+void NeoOwner::_queue_shaders() {
+	for (const KeyValue<String, NeoIndex::File> &E : index.get_files()) {
+		if (NeoShaderCheck::handles(E.key)) {
+			shader_queue.insert(E.key);
+		}
+	}
+	shaders_known = true;
+}
+
+// Queues each shader that reaches a changed shader file through its includes.
+// The index is up to date by now.
+void NeoOwner::_after_scan_shaders() {
+	if (!shaders_known || inflight_blind) {
+		for (const KeyValue<String, NeoIndex::File> &E : index.get_files()) {
+			if (NeoShaderCheck::is_include(E.key)) {
+				NeoShaderCheck::refresh_include(E.key);
+			}
+		}
+		_queue_shaders();
+		return;
+	}
+	LocalVector<String> open;
+	for (const String &path : inflight_paths) {
+		if (NeoShaderCheck::handles(path) || NeoShaderCheck::is_include(path)) {
+			open.push_back(path);
+		}
+	}
+	if (open.is_empty()) {
+		return;
+	}
+	HashMap<String, LocalVector<String>> users;
+	for (const KeyValue<String, NeoIndex::File> &E : index.get_files()) {
+		if (!NeoShaderCheck::handles(E.key) && !NeoShaderCheck::is_include(E.key)) {
+			continue;
+		}
+		for (const NeoIndex::Site &site : E.value.sites) {
+			if (site.role == NeoIndex::Site::INCLUDE) {
+				users[NeoIndex::resolve(site)].push_back(E.key);
+				if (site.kind == NeoIndex::Site::PATH) {
+					users[site.target].push_back(E.key);
+				}
+			}
+		}
+	}
+	HashSet<String> seen;
+	while (!open.is_empty()) {
+		const String path = open[open.size() - 1];
+		open.resize(open.size() - 1);
+		if (seen.has(path)) {
+			continue;
+		}
+		seen.insert(path);
+		if (NeoShaderCheck::is_include(path)) {
+			NeoShaderCheck::refresh_include(path);
+		} else {
+			shader_queue.insert(path);
+		}
+		if (const LocalVector<String> *found = users.getptr(path)) {
+			for (const String &user : *found) {
+				open.push_back(user);
+			}
+		}
+	}
+}
+
+void NeoOwner::_process_shaders() {
+	if (shader_queue.is_empty() || EditorFileSystem::get_singleton()->is_scanning() || EditorFileSystem::get_singleton()->is_importing()) {
+		return;
+	}
+	const uint64_t budget = pending.is_empty() ? VALIDATE_BUDGET_USEC : VALIDATE_BUDGET_WAITING_USEC;
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	while (!shader_queue.is_empty() && OS::get_singleton()->get_ticks_usec() - start < budget) {
+		const String path = *shader_queue.begin();
+		shader_queue.erase(path);
+		shader_errors.erase(path);
+		if (!FileAccess::exists(path)) {
+			continue;
+		}
+		NeoFileWork work(path, "check");
+		if (!work.is_allowed()) {
+			continue; // It crashed the engine. _append_crash_errors() reports it.
+		}
+		const NeoShaderCheck::Result result = NeoShaderCheck::check(path);
+		if (!result.valid) {
+			shader_errors[path] = result;
+		}
+	}
+}
+
+void NeoOwner::_append_shader_errors(Array &r_errors) const {
+	Vector<String> paths;
+	for (const KeyValue<String, NeoShaderCheck::Result> &E : shader_errors) {
+		paths.push_back(E.key);
+	}
+	paths.sort();
+	for (const String &path : paths) {
+		const NeoShaderCheck::Result &found = shader_errors[path];
+		Dictionary item;
+		item["kind"] = "shader";
+		item["path"] = path;
+		item["line"] = found.line;
+		item["column"] = -1;
+		item["message"] = found.text(path);
+		if (found.source != path) {
+			item["source"] = found.source;
+			item["source_line"] = found.source_line;
+		}
+		r_errors.push_back(item);
 	}
 }
 
@@ -1033,7 +1259,7 @@ void NeoOwner::_request_sync(const NeoServer::Request &p_request, bool p_check_a
 				sync.format_paths.push_back(String(path).trim_suffix("/"));
 			}
 		}
-	} else if (p_request.method != "sync" && p_request.method != "check") {
+	} else if (p_request.method != "sync" && !p_check_all) {
 		sync.op = p_request.method;
 		sync.op_params = p_request.params;
 		sync.mcp = p_request.mcp;
@@ -1085,15 +1311,32 @@ void NeoOwner::_complete_syncs() {
 		bool ready = first_scan_done && efs_idle && sync.resolved && completed_gen >= sync.needs_gen;
 
 		if (ready && sync.check_all && !sync.check_queued) {
-			_queue_all_scripts();
+			// What was checked and has not changed since, nor anything it uses, is as it was.
+			Vector<String> scripts;
+			_collect_scripts(efs->get_filesystem(), scripts);
+			for (const String &path : scripts) {
+				if (sync.full_scan || !script_facts.has(path)) {
+					sync.scripts_queued++;
+					_queue_validation(path);
+				}
+			}
+			_queue_shaders();
+			sync.check_queued = true;
+		}
+		if (ready && sync.check_queued && !sync.check_resources_queued && validate_queue.is_empty()) {
+			_drop_outdated_checks();
 			Vector<String> resources;
 			_collect_text_resources(efs->get_filesystem(), resources);
 			for (const String &path : resources) {
-				_queue_resource(path);
+				if (sync.full_scan || !resources_checked.has(path)) {
+					sync.resources_queued++;
+					_queue_resource(path);
+				}
 			}
-			sync.check_queued = true;
+			_read_resources_ahead();
+			sync.check_resources_queued = true;
 		}
-		ready = ready && validate_queue.is_empty() && resource_queue.is_empty();
+		ready = ready && (!sync.check_all || sync.check_resources_queued) && validate_queue.is_empty() && shader_queue.is_empty() && resource_queue.is_empty();
 
 		if (ready && !sync.op.is_empty() && !sync.op_done) {
 			const NeoCrash::Command command(sync.client, sync.id, sync.op);
@@ -1227,6 +1470,9 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 			item["type"] = entry.kind == "engine_warning" ? "warning" : "error";
 			item["message"] = entry.detail;
 			item["source"] = entry.path;
+			if (!entry.file.is_empty()) {
+				item["file"] = entry.file;
+			}
 			engine.push_back(item);
 		}
 	}
@@ -1248,6 +1494,7 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 
 	Array errors;
 	for (const String &path : error_paths) {
+		int waiting = _count_waiting_users(path);
 		for (const Diagnostic &diagnostic : script_errors[path]) {
 			Dictionary item;
 			item["kind"] = "script";
@@ -1255,6 +1502,10 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 			item["line"] = diagnostic.line;
 			item["column"] = diagnostic.column;
 			item["message"] = diagnostic.message;
+			if (waiting > 0) {
+				item["users_not_checked"] = waiting;
+				waiting = 0;
+			}
 			errors.push_back(item);
 		}
 	}
@@ -1273,6 +1524,7 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 		item["message"] = "The import failed or its imported files are missing. The cause is in engine_errors.";
 		errors.push_back(item);
 	}
+	_append_shader_errors(errors);
 	_append_resource_errors(errors);
 	_append_reference_errors(errors);
 	_append_crash_errors(errors);
@@ -1343,6 +1595,13 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	result["engine_error_count"] = engine.size();
 	result["scripts_checked"] = p_sync.check_all ? "all" : "changed and affected";
 	result["resources_checked"] = p_sync.check_all ? "all" : "changed";
+	if (p_sync.check_all) {
+		// What had to be looked at now. The errors of the rest are from the last look.
+		Dictionary now;
+		now["scripts"] = p_sync.scripts_queued;
+		now["resources"] = p_sync.resources_queued;
+		result["checked_now"] = now;
+	}
 	result["unformatted"] = unformatted;
 	result["unformatted_count"] = unformatted_count;
 	// What follows is listed only when it happened.
@@ -1637,7 +1896,8 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 	} else if (method == "sync") {
 		_request_sync(p_request, false);
 	} else if (method == "check") {
-		_request_sync(p_request, true);
+		// A check of a commit reads what is known about the files on disk.
+		_request_sync(p_request, !p_request.params.has("staged") && !p_request.params.has("commit"));
 	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs" || method == "table" || method == "table.set" || method == "import" || method == "import.set") {
 		_request_sync(p_request, false);
 	} else if (method == "ui") {
@@ -1746,11 +2006,13 @@ void NeoOwner::_notification(int p_what) {
 			if (quit_countdown < 0) {
 				_schedule();
 				_process_validation();
+				_process_shaders();
 				_process_resources();
 				if (follow_disk_requested && first_scan_done && !scan_in_flight && !EditorFileSystem::get_singleton()->is_scanning() && !EditorFileSystem::get_singleton()->is_importing()) {
 					_follow_disk();
 				}
 				_process_runs();
+				_process_tree_checks();
 				_process_recovery();
 				if (!restart_expected) {
 					_complete_syncs();
