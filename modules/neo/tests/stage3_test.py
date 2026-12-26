@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 3.
+"""Acceptance checks for Tarragon stage 3.
 
 Each check gets its own copy of a small project, so that one failing check
 does not change what the next one sees.

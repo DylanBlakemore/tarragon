@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_system.cpp                                                        */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 #include "neo_system.h"
@@ -125,7 +125,7 @@ int64_t NeoSystem::process_started(int64_t p_pid) {
 }
 
 void *NeoSystem::shared_memory(const String &p_name, size_t p_size) {
-	const Char16String wide = ("Local\\neogodot-" + p_name).utf16();
+	const Char16String wide = ("Local\\tarragon-" + p_name).utf16();
 	// The handle stays open on purpose. The memory lasts as long as a process has one.
 	HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(p_size), (LPCWSTR)wide.get_data());
 	return mapping ? MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, p_size) : nullptr;
@@ -167,7 +167,7 @@ void NeoSystem::Record::write(uint64_t p_offset, const char *p_bytes, uint32_t p
 
 bool NeoSystem::MachineLock::try_lock(const String &p_name) {
 	unlock();
-	const Char16String wide = ("Local\\neogodot-" + p_name).utf16();
+	const Char16String wide = ("Local\\tarragon-" + p_name).utf16();
 	HANDLE mutex = CreateMutexW(nullptr, FALSE, (LPCWSTR)wide.get_data());
 	if (!mutex) {
 		return false;
@@ -291,7 +291,7 @@ int64_t NeoSystem::process_started(int64_t p_pid) {
 }
 
 void *NeoSystem::shared_memory(const String &p_name, size_t p_size) {
-	const String path = vformat("/tmp/neogodot-%d-%s", int64_t(getuid()), p_name);
+	const String path = vformat("/tmp/tarragon-%d-%s", int64_t(getuid()), p_name);
 	const int file = ::open(path.utf8().get_data(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (file < 0) {
 		return nullptr;
@@ -330,7 +330,7 @@ void NeoSystem::Record::write(uint64_t p_offset, const char *p_bytes, uint32_t p
 
 bool NeoSystem::MachineLock::try_lock(const String &p_name) {
 	unlock();
-	const String path = vformat("/tmp/neogodot-%d-%s", int64_t(getuid()), p_name);
+	const String path = vformat("/tmp/tarragon-%d-%s", int64_t(getuid()), p_name);
 	const int file = ::open(path.utf8().get_data(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (file >= 0 && flock(file, LOCK_EX | LOCK_NB) != 0) {
 		::close(file);

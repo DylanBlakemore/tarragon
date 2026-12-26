@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 10.
+"""Acceptance checks for Tarragon stage 10.
 
     python modules/neo/tests/stage10_test.py
     python modules/neo/tests/stage10_test.py --only 1,3

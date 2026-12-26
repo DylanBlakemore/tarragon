@@ -77,7 +77,7 @@ def main():
     args = parser.parse_args()
     client = Client(args.neo, args.engine, os.path.abspath(args.project), modern=True)
     lock = threading.Lock()
-    page = client.request("resources/read", {"uri": "ui://neogodot/page.html"})["result"]["contents"][0]["text"]
+    page = client.request("resources/read", {"uri": "ui://tarragon/page.html"})["result"]["contents"][0]["text"]
     host = HOST.replace("ARGUMENTS", json.dumps(json.loads(args.arguments))).replace("TEXT_ONLY", "true" if args.text_only else "false")
 
     class Handler(BaseHTTPRequestHandler):

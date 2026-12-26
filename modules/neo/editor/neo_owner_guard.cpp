@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_guard.cpp                                                   */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 2 of the owner: what it does so that no process writes over a file it

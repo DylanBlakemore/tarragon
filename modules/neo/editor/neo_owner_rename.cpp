@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_rename.cpp                                                  */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // "rename": gives a class, a member of a class, an autoload, an input action,

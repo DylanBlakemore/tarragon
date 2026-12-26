@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_recovery.cpp                                                */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 4c: crashes and recovery mode.

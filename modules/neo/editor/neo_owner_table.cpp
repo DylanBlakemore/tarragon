@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_table.cpp                                                   */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 6 of the owner: many resources or scenes as one table, and edits to

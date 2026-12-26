@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_import_store.cpp                                                  */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 #include "neo_import_store.h"
@@ -1200,7 +1200,7 @@ void NeoImportStore::install() {
 	} else if (home.is_empty()) {
 		state->off = "this user has no home folder";
 	} else {
-		state->dir = home.replace_char('\\', '/').path_join(".cache/neogodot/imports");
+		state->dir = home.replace_char('\\', '/').path_join(".cache/tarragon/imports");
 	}
 	state->dir = state->dir.path_join("v1");
 	const double limit_gb = os->get_environment("NEO_IMPORT_CACHE_GB").to_float();

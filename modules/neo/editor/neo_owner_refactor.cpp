@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_refactor.cpp                                                */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 3 of the owner: moving, copying and deleting project files with every

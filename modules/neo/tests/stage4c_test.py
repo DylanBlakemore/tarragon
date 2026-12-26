@@ -572,7 +572,7 @@ import ctypes, sys, time
 k = ctypes.WinDLL("kernel32")
 k.CreateMutexW.restype = ctypes.c_void_p
 k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-print(k.WaitForSingleObject(k.CreateMutexW(None, False, "Local\\\\neogodot-start-0"), 60000), flush=True)
+print(k.WaitForSingleObject(k.CreateMutexW(None, False, "Local\\\\tarragon-start-0"), 60000), flush=True)
 time.sleep(600)
 """
 

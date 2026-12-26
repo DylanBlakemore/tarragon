@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_ui.cpp                                                      */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 6 of the owner: the page (ui/neo_page.html). An MCP client shows it in
@@ -17,14 +17,14 @@
 #include "core/io/file_access.h"
 #include "core/io/image.h"
 
-static const char *PAGE_URI = "ui://neogodot/page.html";
+static const char *PAGE_URI = "ui://tarragon/page.html";
 static const int PIECE_MAX = 1024 * 1024;
 static const uint64_t FILE_MAX = 48 * 1024 * 1024;
 
 void NeoOwner::_register_page() {
 	NeoServer::Page page;
 	page.uri = PAGE_URI;
-	page.name = "neogodot page";
+	page.name = "Tarragon page";
 	page.description = "Tables of resources and scenes, import settings, pictures, runs and problems of this Godot project.";
 	page.text = String::utf8((const char *)_neo_page, _neo_page_size);
 	Dictionary ui;

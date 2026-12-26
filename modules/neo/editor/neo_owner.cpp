@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner.cpp                                                         */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 #include "neo_owner.h"
@@ -146,7 +146,7 @@ void NeoOwner::_refuse(const Dictionary &p_endpoint) {
 	const String message = vformat("neo: this project is owned by %s. One process at a time may own a project's .godot folder. Use the \"neo\" client to work with the project, or stop the owner with \"neo stop\".", who);
 	OS::get_singleton()->printerr("%s\n", message.utf8().get_data());
 	if (role == ROLE_GUI) {
-		OS::get_singleton()->alert(message, "neogodot");
+		OS::get_singleton()->alert(message, "Tarragon");
 	}
 	_err_flush_stdout();
 	fflush(stdout);

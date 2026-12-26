@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_cli.cpp                                                           */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // "neo": the command-line client of a project's owner process.
@@ -72,7 +72,7 @@ static const int64_t SHORT_TIMEOUT_MS = 30 * 1000;
 static const unsigned long LOG_MAX_BYTES = 4 * 1024 * 1024;
 
 static const char *USAGE =
-		"neo: client of a neogodot project owner.\n"
+		"neo: client of a Tarragon project owner.\n"
 		"\n"
 		"Usage: neo [--project <dir>] [--timeout-ms <n>] [--no-start] <command> [arguments]\n"
 		"\n"
@@ -1284,7 +1284,7 @@ typedef std::function<Attempt(const Endpoint &)> TryOwner;
 static Attempt start_owner(const std::string &p_root, bool p_window, Restarts &r_restarts, int64_t p_deadline_ms, const TryOwner &p_try, std::string &r_error) {
 	const std::string engine = find_engine();
 	if (engine.empty() || !file_exists(engine)) {
-		r_error = "No owner is running and no editor binary was found to start one. Set NEO_ENGINE to the neogodot editor binary.";
+		r_error = "No owner is running and no editor binary was found to start one. Set NEO_ENGINE to the Tarragon editor binary.";
 		return ATTEMPT_NO_OWNER;
 	}
 

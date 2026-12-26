@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 5.
+"""Acceptance checks for Tarragon stage 5.
 
 Contact sheets of animations, and pictures of scenes. The skinned model is made
 here, a red column with two bones, so that every pose has a known shape.

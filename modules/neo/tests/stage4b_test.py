@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 4b.
+"""Acceptance checks for Tarragon stage 4b.
 
 Films, the play API, the verbs of a game, recordings and picture comparison.
 Each check gets its own small project with its own owner.

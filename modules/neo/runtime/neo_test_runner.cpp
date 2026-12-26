@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_test_runner.cpp                                                   */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Test cases, run inside a host process that stays alive between calls.

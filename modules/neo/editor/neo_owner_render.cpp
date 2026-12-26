@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_render.cpp                                                  */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 5: pictures of scenes and animations.

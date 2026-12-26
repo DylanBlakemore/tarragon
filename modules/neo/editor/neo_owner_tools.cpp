@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_tools.cpp                                                   */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // The owner methods offered to MCP clients as tools, with the text a model
@@ -47,7 +47,7 @@ static Dictionary _schema(const Dictionary &p_properties, const PackedStringArra
 }
 
 void NeoOwner::_register_tools() {
-	server.set_identity("neogodot", Engine::get_singleton()->get_version_info().get("string", ""),
+	server.set_identity("tarragon", Engine::get_singleton()->get_version_info().get("string", ""),
 			"This server is the Godot engine process that owns this project. Several clients can use it at once and they share one engine. "
 			"The files on disk are the source of truth: edit scripts, scenes, resources and project.godot with your own file tools, then call neo_sync. "
 			"neo_sync imports new and changed assets, registers class_name classes, reloads what the engine has loaded, and returns script and import errors with file, line and column. "

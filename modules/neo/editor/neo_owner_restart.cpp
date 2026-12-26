@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_restart.cpp                                                 */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 9: files that only a new process can take up.

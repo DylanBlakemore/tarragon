@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 4.
+"""Acceptance checks for Tarragon stage 4.
 
 Each check gets its own small project, written from this file, with its own owner.
 

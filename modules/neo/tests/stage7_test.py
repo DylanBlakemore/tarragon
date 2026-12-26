@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 7.
+"""Acceptance checks for Tarragon stage 7.
 
 The store of imports that projects share, and imports by copying in a git worktree.
 Every check uses a store of its own in the temporary folder.

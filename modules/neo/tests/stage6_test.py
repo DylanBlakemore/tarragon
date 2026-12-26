@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 6.
+"""Acceptance checks for Tarragon stage 6.
 
 Tables of resources, scenes and import settings, and edits to their cells.
 
@@ -452,7 +452,7 @@ def check_import(s):
     )
 
 
-PAGE = "ui://neogodot/page.html"
+PAGE = "ui://tarragon/page.html"
 
 
 def http(port, method, path, headers=None, body=None):
@@ -478,7 +478,7 @@ def check_page(s):
         listed = client.request("resources/list").get("result") or {}
         templates = client.request("resources/templates/list").get("result") or {}
         read = client.request("resources/read", {"uri": PAGE}).get("result") or {}
-        missing = client.request("resources/read", {"uri": "ui://neogodot/other.html"})
+        missing = client.request("resources/read", {"uri": "ui://tarragon/other.html"})
         hello = old.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}).get("result") or {}
         old.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         old_read = old.request("resources/read", {"uri": PAGE}).get("result") or {}

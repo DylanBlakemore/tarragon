@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_import.cpp                                                  */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 6 of the owner: import settings as a table. A row is an imported file,

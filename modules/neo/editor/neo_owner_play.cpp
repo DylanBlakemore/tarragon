@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_play.cpp                                                    */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 4b, the owner's side: what to film, recordings to replay, the verbs of a

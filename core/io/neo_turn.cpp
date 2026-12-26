@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_turn.cpp                                                          */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 #include "neo_turn.h"
@@ -25,7 +25,7 @@ static const Lock NO_LOCK = nullptr;
 // Takes the lock of that name when nobody has it.
 static Lock _try_lock(const char *p_name) {
 	char name[64];
-	snprintf(name, sizeof(name), "Local\\neogodot-start-%s", p_name);
+	snprintf(name, sizeof(name), "Local\\tarragon-start-%s", p_name);
 	HANDLE mutex = CreateMutexA(nullptr, FALSE, name);
 	if (!mutex) {
 		return NO_LOCK;
@@ -57,7 +57,7 @@ static const Lock NO_LOCK = -1;
 
 static Lock _try_lock(const char *p_name) {
 	char path[96];
-	snprintf(path, sizeof(path), "/tmp/neogodot-start-%u-%s", (unsigned int)getuid(), p_name);
+	snprintf(path, sizeof(path), "/tmp/tarragon-start-%u-%s", (unsigned int)getuid(), p_name);
 	const int file = ::open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (file >= 0 && flock(file, LOCK_EX | LOCK_NB) != 0) {
 		::close(file);

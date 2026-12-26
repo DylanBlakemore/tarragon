@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Acceptance checks for neogodot stage 1.
+"""Acceptance checks for Tarragon stage 1.
 
 Copies the fixture project to a temporary folder and drives it only through the
 "neo" client and file writes, the way an agent would.

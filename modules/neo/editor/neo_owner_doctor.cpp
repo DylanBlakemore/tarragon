@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_doctor.cpp                                                  */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // "doctor": finds references and identities in the project that no longer

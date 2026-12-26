@@ -1,7 +1,7 @@
 /**************************************************************************/
 /*  neo_owner_tree.cpp                                                    */
 /**************************************************************************/
-/*  neogodot: agent-first fork of Godot Engine.                           */
+/*  Tarragon: agent-first fork of Godot Engine.                           */
 /**************************************************************************/
 
 // Stage 10: checks of a commit or of the git index.
