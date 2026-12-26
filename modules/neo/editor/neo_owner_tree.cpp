@@ -124,12 +124,20 @@ struct GitCaller {
 	}
 };
 
+// A scanner or indexer can hold a new file for a moment, and Windows does not
+// remove it then.
 static void _remove_folder(const String &p_dir) {
-	Ref<DirAccess> dir = DirAccess::open(p_dir);
-	if (dir.is_valid()) {
-		dir->erase_contents_recursive();
+	for (int i = 0; i < 20 && DirAccess::dir_exists_absolute(p_dir); i++) {
+		if (i > 0) {
+			OS::get_singleton()->delay_usec(25000);
+		}
+		Ref<DirAccess> dir = DirAccess::open(p_dir);
+		if (dir.is_valid()) {
+			dir->erase_contents_recursive();
+		}
+		dir.unref(); // It can hold the folder itself.
+		DirAccess::remove_absolute(p_dir);
 	}
-	DirAccess::remove_absolute(p_dir);
 }
 
 static bool _comes_from_git(const String &p_path) {

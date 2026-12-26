@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "neo_leaks.h"
 #include "neo_play.h"
 
 #include "core/input/input_event.h"
@@ -136,6 +137,7 @@ class NeoRunDriver : public Object {
 	String play_script;
 	bool play_script_started = false;
 	Ref<RefCounted> play_instance;
+	ObjectID play_node_id; // The play script's node, when it is one.
 
 	String record_path;
 	Array record_resolution;
@@ -147,6 +149,27 @@ class NeoRunDriver : public Object {
 	Dictionary replay_values; // The same, from the recording that is replayed.
 	int64_t checkpoints_compared = 0;
 	Dictionary drift;
+
+	/* Leaks (neo_run_leaks.cpp) */
+
+	int leak_passes = 0;
+	int leak_pass = 0; // How many are over.
+	Vector<int64_t> leak_marks;
+	int leak_next_mark = 0;
+	NeoLeaks leaks;
+	NeoLeaks live_leaks; // Of the requests to a live run.
+	bool leak_settling = false; // Between two passes: the scene is gone, and what goes after it is awaited.
+	bool leak_scene_freed = false;
+	bool leak_timers_seen = false;
+	uint64_t leak_hold_tick = 0;
+	uint64_t leak_steady_until = 0;
+	int leak_steady = 0;
+	int leak_last_count = -1;
+	int64_t leak_ticks = 0;
+	String leak_reason;
+	bool leaks_done = false;
+	bool leaks_grew = false;
+	Dictionary leaks_report;
 
 	/* The connection to the owner */
 
@@ -180,6 +203,7 @@ class NeoRunDriver : public Object {
 		TEST_AFTER_EACH,
 		TEST_AFTER_ALL,
 		TEST_END_FILE,
+		TEST_GDUNIT,
 	};
 	struct TestJob {
 		uint64_t command = 0;
@@ -218,10 +242,26 @@ class NeoRunDriver : public Object {
 		Array suites;
 		Array skipped;
 		Array plays; // What cases checked, noted, filmed and shot.
+
+		// gdUnit4 suites, which run together at the end (neo_test_gdunit.cpp).
+		Vector<Ref<Script>> gdunit_suites;
+		bool gdunit_running = false;
+		ObjectID gdunit_node;
+		Variant gdunit_state;
+		HashSet<ObjectID> gdunit_root_children;
+		ObjectID gdunit_host_scene;
+		HashSet<ObjectID> suite_orphans; // There before the suite, or told since.
+		HashSet<ObjectID> case_orphans; // There before the case.
+		String case_name;
+		int skipped_cases = 0;
+		Array flaky;
+		Array orphans;
+		Array hook_errors;
 	};
 	TestPhase test_phase = TEST_IDLE;
 	TestJob test;
 	Node *test_holder = nullptr;
+	Ref<Script> gdunit_runner;
 
 	NeoPreview *preview = nullptr;
 	uint64_t preview_command = 0;
@@ -294,6 +334,13 @@ class NeoRunDriver : public Object {
 	void _write_recording();
 	Array _failed() const;
 
+	void _load_leaks_spec();
+	bool _leaks_pass_ended();
+	void _leaks_settle();
+	void _leaks_marks_step(int64_t p_ticks);
+	Dictionary _leaks_result() const;
+	Dictionary _command_leaks(const Dictionary &p_command);
+
 	void _preview_begin(const Dictionary &p_command);
 	void _preview_step();
 
@@ -306,6 +353,13 @@ class NeoRunDriver : public Object {
 	void _test_end_case();
 	void _test_fail(const String &p_message);
 	void _test_finish();
+	void _test_note_current(const String &p_text);
+	Array _gdunit_name_orphans(const HashSet<ObjectID> &p_known);
+	bool _gdunit_start();
+	void _gdunit_event(const Dictionary &p_event);
+	void _gdunit_collect(bool p_on);
+	Array _gdunit_errors(bool p_scripts_only);
+	void _gdunit_end();
 
 protected:
 	static void _bind_methods() {}

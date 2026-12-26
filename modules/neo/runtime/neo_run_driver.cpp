@@ -227,6 +227,7 @@ bool NeoRunDriver::_load_spec(const String &p_path) {
 	expect_expressions = spec.get("expect", Dictionary());
 	set_text = spec.get("set", Dictionary());
 	_load_play_spec();
+	_load_leaks_spec();
 	return true;
 }
 
@@ -664,6 +665,10 @@ void NeoRunDriver::_process_frame() {
 		}
 		return;
 	}
+	if (leak_settling) {
+		_leaks_settle();
+		return;
+	}
 
 	Node *scene = tree->get_current_scene();
 	if (scene) {
@@ -696,12 +701,17 @@ void NeoRunDriver::_process_frame() {
 		}
 
 		const int64_t ticks = _ticks_done();
-		if (ticks > 0 && ticks != last_capture_tick && (capture_at.has(ticks) || (capture_every > 0 && ticks % capture_every == 0))) {
+		const bool shows = leak_passes == 0 || leak_pass + 1 == leak_passes; // Pictures are of the last pass.
+		if (shows && ticks > 0 && ticks != last_capture_tick && (capture_at.has(ticks) || (capture_every > 0 && ticks % capture_every == 0))) {
 			last_capture_tick = ticks;
 			Capture capture;
 			capture.name = vformat("tick_%06d", ticks);
 			capture.tick = ticks;
 			pending_captures.push_back(capture);
+		}
+
+		if (leak_next_mark < leak_marks.size()) {
+			_leaks_marks_step(ticks);
 		}
 
 		if (kind == "run") {
@@ -847,8 +857,11 @@ void NeoRunDriver::_finish(const String &p_reason) {
 	finishing = true;
 	reason = p_reason;
 	finish_frame = Engine::get_singleton()->get_process_frames();
+	if (leak_settling) {
+		return; // The scene is gone, and its values were read when it ended.
+	}
 	_collect_final();
-	if (capture_end && kind == "run" && DisplayServer::get_singleton()->get_name() != "headless") {
+	if (capture_end && (leak_passes == 0 || leak_pass + 1 == leak_passes) && kind == "run" && DisplayServer::get_singleton()->get_name() != "headless") {
 		Capture capture;
 		capture.name = "end";
 		capture.tick = _ticks_done();
@@ -857,7 +870,7 @@ void NeoRunDriver::_finish(const String &p_reason) {
 }
 
 void NeoRunDriver::_complete() {
-	if (finished) {
+	if (finished || _leaks_pass_ended()) {
 		return;
 	}
 	finished = true;
@@ -880,6 +893,7 @@ void NeoRunDriver::_tree_exiting() {
 		_write_recording();
 	}
 	_play_ended();
+	gdunit_runner.unref(); // Scripts cannot outlive their language.
 }
 
 Dictionary NeoRunDriver::_build_result() const {
@@ -887,7 +901,7 @@ Dictionary NeoRunDriver::_build_result() const {
 	result["id"] = id;
 	result["reason"] = reason;
 	result["exit_code"] = exit_code;
-	result["ticks"] = _ticks_done();
+	result["ticks"] = leak_pass > 0 && leaks_done ? leak_ticks : _ticks_done();
 	result["frames_drawn"] = int64_t(Engine::get_singleton()->get_frames_drawn());
 	result["seconds"] = double(OS::get_singleton()->get_ticks_msec() - started_msec) / 1000.0;
 	result["seed"] = seed;
@@ -904,6 +918,9 @@ Dictionary NeoRunDriver::_build_result() const {
 	}
 	if (!notes.is_empty()) {
 		result["notes"] = notes;
+	}
+	if (leak_passes > 0 || !leak_marks.is_empty()) {
+		result["leaks"] = _leaks_result();
 	}
 	if (!record_path.is_empty()) {
 		result["recording"] = record_path;
@@ -1194,6 +1211,8 @@ void NeoRunDriver::_command(const Dictionary &p_command) {
 		_report(command, result);
 	} else if (name == "restart") {
 		_report(command, _command_restart());
+	} else if (name == "leaks") {
+		_report(command, _command_leaks(p_command));
 	} else if (name == "verb") {
 		_command_verb(command, p_command);
 	} else if (name == "test") {

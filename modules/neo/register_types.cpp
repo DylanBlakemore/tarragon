@@ -7,6 +7,7 @@
 #include "register_types.h"
 
 #include "runtime/neo_gym.h"
+#include "runtime/neo_leaks.h"
 #include "runtime/neo_play.h"
 #include "runtime/neo_preview.h"
 #include "runtime/neo_run_driver.h"
@@ -34,6 +35,7 @@ void initialize_neo_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(NeoFilmCamera);
 		GDREGISTER_INTERNAL_CLASS(NeoPreview);
 		GDREGISTER_INTERNAL_CLASS(NeoRunDriver);
+		NeoLeaks::install();
 		// The script with the game's verbs. Unset in a project that has none, and then
 		// nothing is written to project.godot.
 		GLOBAL_DEF(PropertyInfo(Variant::STRING, "neo/play/driver", PROPERTY_HINT_FILE, "*.gd"), "");

@@ -505,6 +505,7 @@ class GDScriptFunctionState : public RefCounted {
 	GDCLASS(GDScriptFunctionState, RefCounted);
 
 	friend class GDScriptFunction;
+	friend struct NeoReferences;
 
 	GDScriptFunction *function = nullptr;
 	GDScriptFunction::CallState state;

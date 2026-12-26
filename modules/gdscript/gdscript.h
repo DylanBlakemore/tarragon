@@ -78,6 +78,7 @@ class GDScript : public Script {
 	friend class GDScriptLambdaSelfCallable;
 	friend class GDScriptLanguage;
 	friend struct GDScriptUtilityFunctionsDefinitions;
+	friend struct NeoReferences;
 
 	Ref<GDScriptNativeClass> native;
 	Ref<GDScript> base;
@@ -344,6 +345,7 @@ class GDScriptInstance : public ScriptInstance {
 	friend class GDScriptCompiler;
 	friend class GDScriptCache;
 	friend struct GDScriptUtilityFunctionsDefinitions;
+	friend struct NeoReferences;
 
 	ObjectID owner_id;
 	Object *owner = nullptr;

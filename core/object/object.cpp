@@ -33,6 +33,7 @@
 
 #include "core/config/engine.h"
 #include "core/extension/gdextension_manager.h"
+#include "core/io/neo_hooks.h"
 #include "core/io/resource.h"
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
@@ -2603,9 +2604,21 @@ void ObjectDB::setup() {
 }
 
 void ObjectDB::cleanup() {
+	bool told = false;
+	if (NeoHooks::objects_left) {
+		LocalVector<uint64_t> ids;
+		ids.reserve(slot_count);
+		debug_objects(
+				[](Object *p_object, void *p_ids) {
+					((LocalVector<uint64_t> *)p_ids)->push_back(uint64_t(p_object->get_instance_id()));
+				},
+				&ids);
+		told = NeoHooks::objects_left(ids.ptr(), ids.size());
+	}
+
 	spin_lock.lock();
 
-	if (slot_count > 0) {
+	if (slot_count > 0 && (!told || OS::get_singleton()->is_stdout_verbose())) {
 		WARN_PRINT(vformat("%d ObjectDB %s leaked at exit (run with `--verbose` for details).", slot_count, slot_count == 1 ? "instance was" : "instances were"));
 		if (OS::get_singleton()->is_stdout_verbose()) {
 			// Ensure calling the native classes because if a leaked instance has a script

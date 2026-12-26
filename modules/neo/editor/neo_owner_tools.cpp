@@ -297,6 +297,9 @@ void NeoOwner::_register_tools() {
 		int_item["type"] = "integer";
 		int_list["items"] = int_item;
 
+		Dictionary leak_marks = int_list.duplicate();
+		leak_marks["description"] = "Ticks at which to compare the objects alive in one play, for a scene that should not grow while it runs. The objects that became more come back under \"leaks\".";
+
 		Dictionary event_list;
 		event_list["type"] = "array";
 		event_list["description"] = events_text;
@@ -336,6 +339,9 @@ void NeoOwner::_register_tools() {
 		properties["show"] = _property("boolean", "Show the window and run in real time. Default false: the window is never shown, takes no focus, and the game runs as fast as it can at a fixed step.");
 		properties["real_user_dir"] = _property("boolean", "Let the run read and write the project's real user:// folder. Default false: each run gets an empty user:// of its own, so it cannot touch saved games.");
 		properties["memory_mb"] = _property("integer", "Memory in MB to reserve for this run in place of the most its target used before (peak_memory_mb in the result). A run starts once that much is free and not expected by other runs.");
+		properties["leaks"] = _property("boolean", "Look for leaks: play the scene three times in one process, free it after each, and compare what is alive. \"leaks.grew\" in the result names the objects that became more every time, by class, script and scene file, with the variable, signal or script that keeps them, or the circle they form. Finding any makes \"ok\" false. \"left_at_exit\" lists what was never freed. Give frames, until or play so that each time does what you suspect.");
+		properties["leak_passes"] = _property("integer", "Play the scene this many times for \"leaks\", 3 to 50. Default 3.");
+		properties["leak_marks"] = leak_marks;
 		properties["detach"] = _property("boolean", "Return at once with the run's id instead of waiting for it to end. Drive it with neo_run_input, neo_run_eval and neo_run_capture and end it with neo_run_stop. A detached run keeps real time, like a played game.");
 		properties["realtime"] = _property("boolean", "Keep real time instead of stepping as fast as the machine goes. Default: true for a detached run, false otherwise. Exact tick numbers for input hold only when this is false.");
 		properties["client"] = _property("string", "A name for the owner of this run. Defaults to this connection. Another owner's run is not stopped, restarted or sent input without force.");
@@ -439,6 +445,21 @@ void NeoOwner::_register_tools() {
 		tool.description = "Save a PNG of what a live run draws now and return its path and tick. Read the file to look at it.";
 		tool.input_schema = _schema(properties, { "id" });
 		tool.method = "run.capture";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["id"] = _property("string", "The run's id.");
+		properties["reset"] = _property("boolean", "Forget the mark and take a new one.");
+
+		NeoServer::Tool tool;
+		tool.name = "neo_run_leaks";
+		tool.title = "What became more in a live run";
+		tool.description = "The first request takes a mark of the objects alive in a live run. Every later one compares with it: which classes, scripts and scenes have more objects now, how many, and which variable, signal or script keeps them. To find leaks without a live run, use neo_run with leaks.";
+		tool.input_schema = _schema(properties, { "id" });
+		tool.method = "run.leaks";
 		tool.idempotent = false;
 		server.add_tool(tool);
 	}
@@ -705,7 +726,7 @@ void NeoOwner::_register_tools() {
 
 	{
 		Dictionary properties;
-		properties["paths"] = _string_list("Test files or folders as res:// paths. Default res://tests. In a folder, test files are .gd files named test_*, *_test or *_cases.");
+		properties["paths"] = _string_list("Test files or folders as res:// paths. Default res://tests. In a folder, test files are .gd files named test_*, *_test, *_cases or *Test.");
 		properties["case"] = _property("string", "Only cases whose name contains this text.");
 		properties["fresh"] = _property("boolean", "Start a new host process first. Use it when a test left state behind in an autoload.");
 		properties["render"] = _property("boolean", "Run in a host with a renderer and a window that is never shown, for tests that read pixels. Default false: the host is headless.");
@@ -719,7 +740,7 @@ void NeoOwner::_register_tools() {
 						   "A test file is a script with methods named test_*, each a case, or with one run() method that returns a bool. A case fails when it logs an error (a failed assert, a script error, push_error), returns false, or runs out of time. "
 						   "A case that takes one argument is given a NeoPlay, which awaits ticks and conditions, sends input, clicks buttons, films and checks; what it recorded comes back under \"plays\". "
 						   "Cases may await. Optional hooks: before_all, before_each, after_each, after_all. A script that extends Node is added to the tree while its cases run. "
-						   "Returns counts, and for each failure the file, case, message, file:line and backtrace. gdUnit4 and GUT suites are listed under \"skipped\": run those with their own runner through neo_run. "
+						   "Returns counts, and for each failure the file, case, message, file:line and backtrace. gdUnit4 suites run too, through the project's own addon (5.1 or later), with their hooks, parameters and fuzzers. GUT suites are listed under \"skipped\". "
 						   "The host is replaced by itself when project.godot or an autoload script changes.";
 		tool.input_schema = _schema(properties);
 		tool.method = "test";

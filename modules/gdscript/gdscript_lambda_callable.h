@@ -41,6 +41,8 @@ class GDScriptFunction;
 class GDScriptInstance;
 
 class GDScriptLambdaCallable : public CallableCustom {
+	friend struct NeoReferences;
+
 	// `script` must have a longer lifetime than `function`.
 	// `~UpdatableFuncPtr()` locks the GDScript mutex it points to via a raw pointer.
 	// As members are destroyed in reverse order of declaration, the reference must be declared first.
@@ -72,6 +74,8 @@ public:
 
 // Lambda callable that references a particular object, so it can use `self` in the body.
 class GDScriptLambdaSelfCallable : public CallableCustom {
+	friend struct NeoReferences;
+
 	GDScript::UpdatableFuncPtr function;
 	Ref<RefCounted> reference; // For objects that are RefCounted, keep a reference.
 	Object *object = nullptr; // For non RefCounted objects, use a direct pointer.

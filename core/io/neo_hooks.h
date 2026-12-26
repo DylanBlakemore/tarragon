@@ -131,8 +131,19 @@ struct NeoHooks {
 	// path that does not exist. Filled before anything is read, and not changed after.
 	static HashMap<String, String> *file_view;
 	static bool load_file_view(const String &p_path);
+	// What scripts get as the command line of the process, when not empty. Suites of
+	// a test addon run in a warm process, and games ask here whether a script runs them.
+	static Vector<String> arguments_shown;
 	// Called during startup of a game process, with one of the NEO_STAGE_* values.
 	static void (*game_stage)(int p_stage);
+
+	/* Leaks (modules/neo/runtime/neo_leaks.h) */
+
+	// The scene tree is freed. The script languages and the classes are still there.
+	static void (*leaving)();
+	// The objects that are left when the object database closes. True means the hook
+	// has told about them, and the engine's count is not printed.
+	static bool (*objects_left)(const uint64_t *p_ids, uint32_t p_count);
 
 	/* The store of imports (modules/neo/editor/neo_import_store.h). Called from any thread. */
 

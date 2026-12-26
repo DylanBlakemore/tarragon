@@ -2074,7 +2074,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 					Engine::get_singleton()->set_shader_cache_path(N->get());
 					NeoHooks::cache_dir = N->get();
 				} else {
-					(arg == "--neo-run" ? NeoHooks::run_spec : NeoHooks::user_dir) = N->get();
+					(arg == "--neo-run" ? NeoHooks::run_spec : NeoHooks::user_dir) = N->get().replace_char('\\', '/');
 					NeoHooks::unattended = NeoHooks::unattended || arg == "--neo-run";
 				}
 				N = N->next();
@@ -5374,6 +5374,10 @@ void Main::cleanup(bool p_force) {
 	message_queue->flush();
 
 	OS::get_singleton()->delete_main_loop();
+
+	if (NeoHooks::leaving) {
+		NeoHooks::leaving();
+	}
 
 	OS::get_singleton()->_cmdline.clear();
 	OS::get_singleton()->_user_args.clear();

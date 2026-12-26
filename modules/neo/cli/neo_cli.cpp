@@ -148,6 +148,11 @@ static const char *USAGE =
 		"                      --report name=EXPR    A value to read at the end.\n"
 		"                      --expect name=EXPR    Must be true at the end.\n"
 		"                      --resolution WxH  --show  --real-user-dir\n"
+		"                      --leaks               Play the scene three times and name\n"
+		"                                            the objects that became more each\n"
+		"                                            time, with what keeps them.\n"
+		"                      --leak-passes N       As often as this instead.\n"
+		"                      --leak-marks T,T      Compare two ticks of one play.\n"
 		"                      --memory MB           Start with this much to be had, in\n"
 		"                                            place of the most it used before.\n"
 		"                      --detach              Print the id and return. The run\n"
@@ -158,6 +163,9 @@ static const char *USAGE =
 		"  run status|wait|stop|restart <id> [--force]\n"
 		"  run capture <id> [name]\n"
 		"  run eval <id> <expression>\n"
+		"  run leaks <id> [--reset]\n"
+		"                    The first time takes a mark in a live run. After that:\n"
+		"                    which objects became more since, and what keeps them.\n"
 		"  run input <id> <JSON|@file> [--force]\n"
 		"  play verbs        The game's own commands, from its NeoPlayDriver script.\n"
 		"  play call <id> <verb> [JSON|@file] [--timeout S] [--force]\n"
@@ -209,7 +217,7 @@ static const char *USAGE =
 		"                    The same as \"run <id>\".\n"
 		"  test [path ...] [--case NAME] [--fresh] [--render] [--timeout S]\n"
 		"                    Run test scripts in a game process that stays up between\n"
-		"                    calls. Default path: res://tests.\n"
+		"                    calls, gdUnit4 suites included. Default path: res://tests.\n"
 		"  ui                Open the page of this project in the browser: tables and\n"
 		"                    import settings to edit, pictures, runs and problems.\n"
 		"  status            What the owner is doing. Does not start one.\n"
@@ -2429,7 +2437,7 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		words.erase(words.begin()); // "gym run x" is "run x".
 	} else if (!words.empty()) {
 		const std::string sub = words[0];
-		const bool about_one = sub == "status" || sub == "wait" || sub == "stop" || sub == "restart" || sub == "capture" || sub == "eval" || sub == "input";
+		const bool about_one = sub == "status" || sub == "wait" || sub == "stop" || sub == "restart" || sub == "capture" || sub == "eval" || sub == "input" || sub == "leaks";
 		if (sub == "list" || about_one) {
 			r_may_start = false; // A run lives in its owner: without one there are none.
 			std::vector<std::string> positional;
@@ -2440,6 +2448,8 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 					force = true;
 				} else if (words[i] == "--all") {
 					all = true;
+				} else if (words[i] == "--reset" && sub == "leaks") {
+					add("reset", "true");
 				} else if (words[i] == "--as" && i + 1 < words.size()) {
 					client = words[++i];
 				} else if (words[i].rfind("--", 0) == 0 && sub != "eval") {
@@ -2505,9 +2515,9 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			break;
 		}
 		const bool is_pair = word == "--set" || word == "--report" || word == "--expect";
-		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every" || word == "--memory";
+		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every" || word == "--memory" || word == "--leak-passes";
 		const bool is_number = word == "--seconds" || word == "--timeout";
-		const bool is_text = word == "--until" || word == "--start-when" || word == "--resolution" || word == "--as" || word == "--capture" || word == "--input" ||
+		const bool is_text = word == "--until" || word == "--start-when" || word == "--resolution" || word == "--as" || word == "--capture" || word == "--leak-marks" || word == "--input" ||
 				word == "--film" || word == "--film-while" || word == "--label" || word == "--crop" || word == "--film-size" || word == "--draw" || word == "--play" || word == "--record" || word == "--checkpoint";
 		if ((is_pair || is_integer || is_number || is_text) && i + 1 >= words.size()) {
 			return emit_error(EXIT_USAGE, word + " needs a value.");
@@ -2525,7 +2535,7 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			if (!is_integer_text(value)) {
 				return emit_error(EXIT_USAGE, word + " needs a whole number.");
 			}
-			add(word == "--capture-every" ? "capture_every" : (word == "--checkpoint-every" ? "checkpoint_every" : (word == "--memory" ? "memory_mb" : word.substr(2))), value);
+			add(word == "--capture-every" ? "capture_every" : (word == "--checkpoint-every" ? "checkpoint_every" : (word == "--memory" ? "memory_mb" : (word == "--leak-passes" ? "leak_passes" : word.substr(2)))), value);
 		} else if (is_number) {
 			const std::string &value = words[++i];
 			if (!is_number_text(value)) {
@@ -2543,7 +2553,9 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			add("resolution", json_escape(words[++i]));
 		} else if (word == "--as") {
 			client = words[++i];
-		} else if (word == "--capture") {
+		} else if (word == "--leaks") {
+			add("leaks", "true");
+		} else if (word == "--capture" || word == "--leak-marks") {
 			std::string list;
 			std::string item;
 			const std::string given = words[++i] + ",";
@@ -2553,12 +2565,12 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 					continue;
 				}
 				if (!is_integer_text(item)) {
-					return emit_error(EXIT_USAGE, "--capture needs tick numbers separated by commas, for example 30,60.");
+					return emit_error(EXIT_USAGE, word + " needs tick numbers separated by commas, for example 30,60.");
 				}
 				list += (list.empty() ? "" : ",") + item;
 				item.clear();
 			}
-			add("capture", "[" + list + "]");
+			add(word == "--capture" ? "capture" : "leak_marks", "[" + list + "]");
 		} else if (word == "--input") {
 			std::string events;
 			std::string error;

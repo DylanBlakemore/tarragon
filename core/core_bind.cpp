@@ -38,6 +38,7 @@
 #include "core/debugger/script_debugger.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
+#include "core/io/neo_hooks.h"
 #include "core/math/geometry_2d.h"
 #include "core/math/geometry_3d.h"
 #include "core/object/class_db.h"
@@ -521,6 +522,9 @@ Vector<String> OS::get_video_adapter_driver_info() const {
 }
 
 Vector<String> OS::get_cmdline_args() {
+	if (!NeoHooks::arguments_shown.is_empty()) {
+		return NeoHooks::arguments_shown;
+	}
 	List<String> cmdline = ::OS::get_singleton()->get_cmdline_args();
 	Vector<String> cmdlinev;
 	for (const String &E : cmdline) {

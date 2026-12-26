@@ -1972,7 +1972,7 @@ void NeoOwner::_handle(const NeoServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, cache, stop.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, run.leaks, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, cache, stop.", method), NeoServer::EXIT_USAGE);
 	}
 }
 

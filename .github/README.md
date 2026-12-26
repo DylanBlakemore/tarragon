@@ -23,8 +23,8 @@ Existing Godot 4.8 projects open without a conversion step. A sync never rewrite
 | `neo refs`, `mv`, `cp`, `rm`, `rename` | Finds and moves files, classes, members and nodes, and rewrites every reference |
 | `neo doctor` | Finds broken references and UIDs, and repairs those with one right answer |
 | `neo fmt` | Writes scenes and resources in the form the editor would save |
-| `neo run` | Plays a scene in a hidden window, with scripted input, captures, contact sheets and video |
-| `neo test` | Runs test scripts in a process that stays up between calls |
+| `neo run` | Plays a scene in a hidden window, with scripted input, captures, contact sheets and video. `--leaks` names the objects that stay after the scene is freed, and what keeps them |
+| `neo test` | Runs test scripts and gdUnit4 suites in a process that stays up between calls |
 | `neo render` | Draws animations, effects, models and scenes as pictures |
 | `neo table`, `import` | Lists and edits resources and import settings in bulk |
 | `neo ui` | Opens a page with tables, pictures, runs and problems |
@@ -90,7 +90,7 @@ exec neo check --staged
 - Only Windows has been tried. Parts of the Linux code have never been compiled, and Linux and macOS have no file watcher of their own, so they look for changes once a second.
 - The first sync of a very large project takes minutes, and so does its first `neo check`.
 - Shaders written inside a scene or resource file are not checked.
-- `neo test` does not run gdUnit4 or GUT suites.
+- `neo test` does not run GUT suites.
 
 ## Where the code is
 

@@ -739,6 +739,7 @@ void NeoRunDriver::_play_script_start() {
 	Node *node = Object::cast_to<Node>(object);
 	if (node) {
 		tree->get_root()->add_child(node);
+		play_node_id = node->get_instance_id();
 	}
 	Ref<NeoPlay> play;
 	play.instantiate();
@@ -939,6 +940,9 @@ Array NeoRunDriver::_failed() const {
 	failed.append_array(failed_checks);
 	if (!drift.is_empty()) {
 		failed.push_back("replay");
+	}
+	if (leaks_grew) {
+		failed.push_back("leaks");
 	}
 	return failed;
 }

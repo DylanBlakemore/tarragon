@@ -472,6 +472,44 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 		set_text[String(E.key)] = _value_text(E.value);
 	}
 
+	// Leaks: how often to play the scene, or the ticks to compare.
+	int64_t leak_passes = 0;
+	const Variant leaks_given = params.get("leaks", false);
+	if (leaks_given.get_type() == Variant::BOOL) {
+		leak_passes = bool(leaks_given) ? 3 : 0;
+	} else {
+		leak_passes = int64_t(leaks_given);
+	}
+	if (params.has("leak_passes")) {
+		leak_passes = int64_t(params["leak_passes"]);
+	}
+	Array leak_marks;
+	for (const Variant &tick : Array(params.get("leak_marks", Array()))) {
+		leak_marks.push_back(int64_t(tick));
+	}
+	leak_marks.sort();
+	if (leak_passes != 0 || !leak_marks.is_empty()) {
+		const bool replays = !recording.is_empty() || params.has("record");
+		if (leak_passes != 0 && !leak_marks.is_empty()) {
+			return _refusal("\"leaks\" plays the scene several times, and \"leak_marks\" compares two ticks of one play. Give one of them.");
+		}
+		if (leak_passes != 0 && (leak_passes < 3 || leak_passes > 50)) {
+			return _refusal("\"leak_passes\" is 3 to 50. The first pass fills caches, and a leak has to show in at least two more.");
+		}
+		if (leak_passes != 0 && script_mode) {
+			return _refusal("Leaks are found by playing a scene several times, and a script runs once. Compare two of its ticks with \"leak_marks\".");
+		}
+		if (leak_passes != 0 && (replays || !films.is_empty())) {
+			return _refusal("A run that looks for leaks plays the scene several times, so it cannot film, record or replay.");
+		}
+		if (!leak_marks.is_empty() && (leak_marks.size() < 2 || leak_marks[0] == leak_marks[1])) {
+			return _refusal("\"leak_marks\" needs at least two different ticks.");
+		}
+		if (default_stop && !leak_marks.is_empty()) {
+			stop_frames = MAX(stop_frames, int64_t(leak_marks[leak_marks.size() - 1]) + 1);
+		}
+	}
+
 	Run *run = _create_run("run", _client_name(params, r_sync.client, r_sync.mcp));
 	run->target = scene;
 	run->gym = gym_path;
@@ -511,6 +549,12 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 	spec["play"] = play_script;
 	if (params.has("record")) {
 		spec["record"] = _os_path(params["record"]);
+	}
+	if (leak_passes > 0) {
+		spec["leaks"] = leak_passes;
+	}
+	if (!leak_marks.is_empty()) {
+		spec["leak_marks"] = leak_marks;
 	}
 	spec["checkpoints"] = params.get("checkpoints", Array());
 	spec["checkpoint_every"] = int64_t(params.get("checkpoint_every", 30));
@@ -598,6 +642,10 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 
 /* Ending */
 
+static bool _seeks_leaks(const Dictionary &p_spec) {
+	return p_spec.has("leaks") || p_spec.has("leak_marks");
+}
+
 void NeoOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
 	_leave_start_place(r_run);
 	NeoMemory::release(r_run.memory_slot);
@@ -651,6 +699,14 @@ void NeoOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
 	const String current = FileAccess::get_file_as_string(r_run.dir.path_join("current.txt"));
 	if (!current.is_empty()) {
 		result["current"] = current;
+	}
+
+	if (_seeks_leaks(r_run.spec) && result.has("leaks")) {
+		Dictionary leaks = result["leaks"];
+		const Dictionary left = _read_json(r_run.dir.path_join("left_at_exit.json"));
+		if (!left.is_empty()) {
+			leaks["left_at_exit"] = left;
+		}
 	}
 
 	r_run.result = result;
@@ -876,12 +932,15 @@ void NeoOwner::_run_command(const NeoServer::Request &p_request) {
 		command["events"] = params.get("events", Array());
 	} else if (method == "run.restart") {
 		command["name"] = "restart";
+	} else if (method == "run.leaks") {
+		command["name"] = "leaks";
+		command["reset"] = params.get("reset", false);
 	} else if (method == "run.play") {
 		command["name"] = "verb";
 		command["verb"] = params.get("verb", "");
 		command["args"] = params.get("args", Variant());
 	} else {
-		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". For a run: run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.play, run.restart.", method), NeoServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, NeoServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". For a run: run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.play, run.restart, run.leaks.", method), NeoServer::EXIT_USAGE);
 		return;
 	}
 	RunWaiter waiter;
@@ -990,7 +1049,7 @@ Dictionary NeoOwner::_op_test(PendingSync &r_sync) {
 		for (const String &path : found) {
 			// In a folder, a test file is one that is named like one.
 			const String name = path.get_file().get_basename();
-			const bool named_test = name.begins_with("test_") || name.ends_with("_test") || name.ends_with("_tests") || name.ends_with("_cases");
+			const bool named_test = name.begins_with("test_") || name.ends_with("_test") || name.ends_with("_tests") || name.ends_with("_cases") || name.ends_with("Test");
 			if (path.get_extension() != "gd" || !named_test || path.contains("/.") || path.contains("/addons/")) {
 				continue;
 			}
@@ -1001,7 +1060,7 @@ Dictionary NeoOwner::_op_test(PendingSync &r_sync) {
 	}
 	files.sort();
 	if (files.is_empty()) {
-		return _refusal(vformat("No test files under %s. In a folder, a test file is a .gd file named test_*, *_test or *_cases.", String(", ").join(roots)));
+		return _refusal(vformat("No test files under %s. In a folder, a test file is a .gd file named test_*, *_test, *_cases or *Test.", String(", ").join(roots)));
 	}
 
 	TestRequest request;
@@ -1275,6 +1334,9 @@ void NeoOwner::_process_runs() {
 				}
 				if (now - run.result_seen_msec < RESULT_READ_MSEC && _read_json(run.dir.path_join("result.json")).is_empty()) {
 					continue;
+				}
+				if (_seeks_leaks(run.spec) && now - run.result_seen_msec < LEAVE_MSEC && OS::get_singleton()->is_process_running(run.pid)) {
+					continue; // What it leaves behind belongs to the answer.
 				}
 				// The game wrote its result and is closing. Freeing a renderer can
 				// take seconds, and nobody has to wait for that.

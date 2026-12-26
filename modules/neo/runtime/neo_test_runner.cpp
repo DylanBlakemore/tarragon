@@ -12,6 +12,8 @@
 // has them, and any of these calls may await. A call that takes one argument is
 // given a NeoPlay.
 //
+// A gdUnit4 suite is run by that addon (neo_test_gdunit.cpp).
+//
 // A case fails when an error is logged while it runs (a failed assert logs
 // one), when it returns false, or when it does not finish in time.
 
@@ -181,8 +183,13 @@ void NeoRunDriver::_test_open_file() {
 
 	for (Ref<Script> base = script; base.is_valid(); base = base->get_base_script()) {
 		const String global_name = base->get_global_name();
-		if (global_name == "GdUnitTestSuite" || global_name == "GutTest") {
-			skip(vformat("It is a %s suite. Run it with that framework's own runner.", global_name == "GutTest" ? "GUT" : "gdUnit4"));
+		if (global_name == "GdUnitTestSuite") {
+			_gdunit_collect(false);
+			test.gdunit_suites.push_back(script);
+			return;
+		}
+		if (global_name == "GutTest") {
+			skip("It is a GUT suite. Run it with that framework's own runner.");
 			return;
 		}
 	}
@@ -321,9 +328,17 @@ void NeoRunDriver::_test_close_file() {
 	test.script.unref();
 }
 
+// If the process dies or hangs in a case, the owner reads its name here.
+void NeoRunDriver::_test_note_current(const String &p_text) {
+	Ref<FileAccess> file = FileAccess::open(dir.path_join("current.txt"), FileAccess::WRITE);
+	if (file.is_valid()) {
+		file->store_string(p_text);
+	}
+}
+
 void NeoRunDriver::_test_finish() {
 	Dictionary report;
-	report["ok"] = test.total_failed == 0;
+	report["ok"] = test.total_failed == 0 && test.orphans.is_empty() && test.hook_errors.is_empty();
 	report["files"] = test.suites.size();
 	report["cases"] = test.total_cases;
 	report["failed"] = test.total_failed;
@@ -333,11 +348,20 @@ void NeoRunDriver::_test_finish() {
 			failed_cases++;
 		}
 	}
-	report["passed"] = test.total_cases - failed_cases;
+	report["passed"] = test.total_cases - failed_cases - test.skipped_cases;
 	report["failures"] = test.failures;
 	report["suites"] = test.suites;
 	report["skipped"] = test.skipped;
 	report["plays"] = test.plays;
+	if (!test.flaky.is_empty()) {
+		report["flaky"] = test.flaky;
+	}
+	if (!test.orphans.is_empty()) {
+		report["orphans"] = test.orphans;
+	}
+	if (!test.hook_errors.is_empty()) {
+		report["hook_errors"] = test.hook_errors;
+	}
 	report["seconds"] = double(OS::get_singleton()->get_ticks_usec() - test.started_usec) / 1000000.0;
 	_report(test.command, report);
 
@@ -371,6 +395,10 @@ void NeoRunDriver::_test_step() {
 			case TEST_NEXT_FILE: {
 				test.file_index++;
 				if (test.file_index >= test.files.size()) {
+					if (!test.gdunit_suites.is_empty() && _gdunit_start()) {
+						test_phase = TEST_GDUNIT;
+						return;
+					}
 					_test_finish();
 				} else {
 					_test_open_file();
@@ -405,13 +433,7 @@ void NeoRunDriver::_test_step() {
 					case_errors.clear();
 					collecting_case_errors = true;
 				}
-				{
-					// If the process dies or hangs in this case, the owner reads its name here.
-					Ref<FileAccess> file = FileAccess::open(dir.path_join("current.txt"), FileAccess::WRITE);
-					if (file.is_valid()) {
-						file->store_string(test.file + "::" + String(test.cases[test.case_index]));
-					}
-				}
+				_test_note_current(test.file + "::" + String(test.cases[test.case_index]));
 				test_phase = TEST_BEFORE_EACH;
 			} break;
 
@@ -448,6 +470,14 @@ void NeoRunDriver::_test_step() {
 			case TEST_END_FILE: {
 				_test_close_file();
 				test_phase = TEST_NEXT_FILE;
+			} break;
+
+			case TEST_GDUNIT: {
+				if (test.gdunit_running) {
+					return; // The addon goes on by itself, and tells _gdunit_event.
+				}
+				_gdunit_end();
+				_test_finish();
 			} break;
 
 			case TEST_IDLE:
