@@ -19,6 +19,17 @@ int64_t free_physical_mb();
 // The processes that hold the most memory, as {name, pid, mb}. Empty when unknown.
 Array largest_processes(int p_count);
 
+// What a process holds and the most it ever held, in MiB. On Windows this is the
+// memory committed for it alone, and the second figure also holds just after it
+// ended. False when the process is not there.
+bool process_memory(int64_t p_pid, int64_t &r_mb, int64_t &r_peak_mb);
+// When a live process started, in units of the system's own. Two processes that
+// had the same id differ in it. 0 when no such process runs.
+int64_t process_started(int64_t p_pid);
+// Memory that every process of this user finds under the same name, zero at first.
+// It stays until this process ends. Null when there is none to be had.
+void *shared_memory(const String &p_name, size_t p_size);
+
 uint64_t current_thread();
 
 // A file that is written in place, at once and from any thread, and that keeps

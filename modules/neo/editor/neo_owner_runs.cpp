@@ -17,6 +17,7 @@
 
 #include "neo_owner.h"
 
+#include "neo_memory.h"
 #include "neo_system.h"
 
 #include "core/config/project_settings.h"
@@ -115,22 +116,98 @@ static uint64_t _memory_wait_msec() {
 }
 
 // A process that cannot get memory crashes, and so may the others on the machine.
-// p_starting others have yet to take their share.
-bool NeoOwner::_memory_for_run(int p_starting) {
-	const int64_t needed = _min_free_mb();
-	if (needed <= 0) {
-		return true;
+// p_starting others have yet to take their share, and so may runs that are live.
+NeoOwner::MemoryAnswer NeoOwner::_memory_for_run(Run &r_run, int p_starting) {
+	const int64_t floor = _min_free_mb();
+	const int64_t given = r_run.spec.get("memory_mb", 0);
+	r_run.reserved_mb = given > 0 ? given : NeoMemory::known_mb(data_dir, _memory_key(r_run));
+	r_run.needed_mb = MAX(floor, r_run.reserved_mb);
+	if (floor <= 0) {
+		return MEMORY_ENOUGH;
 	}
 	free_mb = NeoSystem::free_memory_mb();
 	free_physical_mb = NeoSystem::free_physical_mb();
-	if (free_mb >= 0 && free_mb < needed * (p_starting + 1)) {
-		return false;
+
+	int64_t starting_mb = 0; // What the ones that start may still take.
+	int64_t reserved_mb = 0; // The same for the ones past their start.
+	int64_t returned_mb = 0; // What comes back when the runs end. A host stays.
+	int starting = 0;
+	Vector<String> holders;
+	for (const NeoMemory::Entry &entry : NeoMemory::get_entries()) {
+		const int64_t open_mb = entry.get_open_mb(floor);
+		if (entry.starting) {
+			starting++;
+			starting_mb += open_mb;
+		} else {
+			reserved_mb += open_mb;
+		}
+		if (!entry.host) {
+			returned_mb += entry.used_mb;
+		}
+		holders.push_back(vformat("%s in %s (%d MB, %d of them in use)", entry.target, entry.project, MAX(entry.reserved_mb, entry.used_mb), entry.used_mb));
 	}
-	return p_starting == 0 || free_physical_mb < 0 || free_physical_mb >= MIN_FREE_PHYSICAL_MB;
+	// Editor windows take a place as they start, and have no entry.
+	starting_mb += int64_t(MAX(0, p_starting - starting)) * floor;
+
+	const int64_t needed = r_run.needed_mb;
+	if (free_mb >= 0 && free_mb - starting_mb - reserved_mb < needed) {
+		r_run.memory_wait_text = _memory_text(r_run);
+		if (!holders.is_empty()) {
+			r_run.memory_wait_text += ". Other runs hold or expect memory: " + String(", ").join(holders);
+		}
+		if (free_mb + returned_mb < needed) {
+			return MEMORY_SHORT;
+		}
+		if (free_mb >= needed && free_mb - reserved_mb >= needed) {
+			return MEMORY_OTHERS_START;
+		}
+		return MEMORY_RESERVED;
+	}
+	if (p_starting > 0 && free_physical_mb >= 0 && free_physical_mb < MIN_FREE_PHYSICAL_MB) {
+		return MEMORY_OTHERS_START;
+	}
+	return MEMORY_ENOUGH;
 }
 
-String NeoOwner::_memory_text() const {
-	return vformat("%d MB of memory are free and a run needs %d", free_mb, _min_free_mb());
+// The name a run's memory is recorded under.
+String NeoOwner::_memory_key(const Run &p_run) {
+	if (p_run.kind == "host") {
+		return "host:" + p_run.host_mode;
+	}
+	return p_run.gym.is_empty() ? p_run.target : p_run.gym;
+}
+
+String NeoOwner::_memory_text(const Run &p_run) const {
+	return vformat("%d MB of memory are free and this run needs %d%s", free_mb, p_run.needed_mb, p_run.reserved_mb > 0 && p_run.reserved_mb == p_run.needed_mb && !p_run.spec.has("memory_mb") ? String(", the most it used before") : String());
+}
+
+Dictionary NeoOwner::_memory_status() {
+	Array list;
+	int64_t open_mb = 0;
+	for (const NeoMemory::Entry &entry : NeoMemory::get_entries()) {
+		Dictionary item;
+		item["project"] = entry.project;
+		item["target"] = entry.target;
+		item["pid"] = entry.pid;
+		item["reserved_mb"] = entry.reserved_mb;
+		item["used_mb"] = entry.used_mb;
+		if (entry.starting) {
+			item["starting"] = true;
+		}
+		list.push_back(item);
+		open_mb += entry.get_open_mb(_min_free_mb());
+	}
+	Dictionary result;
+	result["free_mb"] = NeoSystem::free_memory_mb();
+	result["expected_mb"] = open_mb;
+	result["runs"] = list;
+	return result;
+}
+
+void NeoOwner::_leave_start_place(Run &r_run) {
+	NeoStartPlaces::leave(r_run.start_place);
+	r_run.start_place = -1;
+	NeoMemory::began(r_run.memory_slot);
 }
 
 String NeoOwner::_client_name(const Dictionary &p_params, uint64_t p_client, bool p_mcp) {
@@ -303,6 +380,7 @@ bool NeoOwner::_start_run(Run &r_run) {
 		return false;
 	}
 	r_run.pid = pid;
+	NeoMemory::started(r_run.memory_slot, pid);
 	r_run.state = "running";
 	r_run.started_msec = _msec();
 	return true;
@@ -426,6 +504,9 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 	spec["expect"] = merged("expect");
 	spec["timeline"] = recording.is_empty() ? pick("input", "timeline", Array()) : recording.get("events", Array());
 	spec["films"] = films;
+	if (params.has("memory_mb")) {
+		spec["memory_mb"] = MAX(int64_t(0), int64_t(params["memory_mb"]));
+	}
 	spec["draw"] = params.get("draw", "all");
 	spec["play"] = play_script;
 	if (params.has("record")) {
@@ -518,8 +599,12 @@ Dictionary NeoOwner::_op_run(PendingSync &r_sync) {
 /* Ending */
 
 void NeoOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
-	NeoStartPlaces::leave(r_run.start_place);
-	r_run.start_place = -1;
+	_leave_start_place(r_run);
+	NeoMemory::release(r_run.memory_slot);
+	r_run.memory_slot = -1;
+	if (r_run.first_poll_msec > 0 || FileAccess::exists(r_run.dir.path_join("began"))) {
+		NeoMemory::note(data_dir, _memory_key(r_run), r_run.peak_mb);
+	}
 	const uint64_t now = _msec();
 	Dictionary result = _read_json(r_run.dir.path_join("result.json"));
 	const bool wrote_result = !result.is_empty();
@@ -549,8 +634,12 @@ void NeoOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
 	result["log"] = r_run.dir.path_join("log.txt");
 	result["log_tail"] = _log_tail(r_run.dir.path_join("log.txt"), ended_well ? 8 : 40);
 	result["wall_seconds"] = double(now - (r_run.started_msec ? r_run.started_msec : now)) / 1000.0;
+	if (r_run.peak_mb > 0) {
+		result["peak_memory_mb"] = r_run.peak_mb;
+	}
 	if (r_run.memory_waited_msec > 1000) {
 		result["waited_for_memory_seconds"] = double(r_run.memory_waited_msec) / 1000.0;
+		result["waited_for"] = r_run.memory_wait_text;
 	}
 	if (r_run.restarted) {
 		const bool logged = FileAccess::exists(r_run.dir.path_join("log.first.txt"));
@@ -595,7 +684,7 @@ Dictionary NeoOwner::_run_summary(const Run &p_run) const {
 		summary["errors"] = p_run.game_errors;
 		summary["seconds"] = double(_msec() - p_run.started_msec) / 1000.0;
 	} else if (p_run.state == "queued") {
-		summary["waiting_for"] = p_run.waits_for_turn ? String("its turn: other runs are starting, in this project or another") : (p_run.memory_wait_msec ? "memory: " + _memory_text() : String("its turn: other runs are live"));
+		summary["waiting_for"] = p_run.waits_for_turn ? String("its turn: other runs are starting, in this project or another") : (p_run.memory_held_msec ? "memory: " + p_run.memory_wait_text : String("its turn: other runs are live"));
 	} else if (p_run.state == "done") {
 		summary["reason"] = p_run.result.get("reason", "");
 		summary["ok"] = p_run.result.get("ok", false);
@@ -985,7 +1074,7 @@ void NeoOwner::_process_test_requests(uint64_t p_now) {
 			Dictionary result = host->state == "done" ? host->result.duplicate() : Dictionary();
 			result["ok"] = false;
 			if (!result.has("message")) {
-				result["message"] = host->state == "done" ? vformat("The %s ended while it was starting. Its log tail is in log_tail.", what) : (host->state == "queued" ? vformat("The %s was not started in time: %s.", what, _memory_text()) : vformat("The %s did not become ready in time.", what));
+				result["message"] = host->state == "done" ? vformat("The %s ended while it was starting. Its log tail is in log_tail.", what) : (host->state == "queued" ? vformat("The %s was not started in time: %s.", what, _memory_text(*host)) : vformat("The %s did not become ready in time.", what));
 			}
 			if (host->state != "done") {
 				if (host->state == "running") {
@@ -1134,38 +1223,49 @@ void NeoOwner::_process_runs() {
 				continue;
 			}
 			const int starting = NeoStartPlaces::taken();
-			const bool enough_alone = _memory_for_run(0);
-			const bool enough = enough_alone && _memory_for_run(starting);
-			run.waits_for_turn = enough_alone && (!enough || starting >= NeoStartPlaces::COUNT);
-			if (enough && !run.waits_for_turn) {
+			const MemoryAnswer memory = _memory_for_run(run, starting);
+			run.waits_for_turn = memory == MEMORY_OTHERS_START || (memory == MEMORY_ENOUGH && starting >= NeoStartPlaces::COUNT);
+			if (memory == MEMORY_ENOUGH && !run.waits_for_turn) {
 				run.start_place = NeoStartPlaces::take();
 				run.place_until_msec = now + PLACE_MSEC;
+				run.memory_slot = NeoMemory::reserve(run.reserved_mb, host, _memory_key(run), root_dir.get_file());
 			}
 			NeoStartPlaces::close();
 			if (run.waits_for_turn) {
 				continue;
 			}
-			if (!enough) {
-				if (run.memory_wait_msec == 0) {
+			if (memory != MEMORY_ENOUGH) {
+				if (run.memory_held_msec == 0) {
+					run.memory_held_msec = now;
+				}
+				run.memory_waited_msec = now - run.memory_held_msec;
+				if (memory == MEMORY_RESERVED) {
+					run.memory_wait_msec = 0; // It comes back when those runs end, and they have time limits.
+				} else if (run.memory_wait_msec == 0) {
 					run.memory_wait_msec = now;
 				}
-				run.memory_waited_msec = now - run.memory_wait_msec;
-				if (run.memory_waited_msec >= _memory_wait_msec()) {
+				if (run.memory_wait_msec > 0 && now - run.memory_wait_msec >= _memory_wait_msec()) {
 					_end_run(run, "no_memory");
-					run.result["message"] = vformat("Not started: %s. It waited %d s. The largest processes are listed.", _memory_text(), run.memory_waited_msec / 1000);
+					run.result["message"] = vformat("Not started: %s. It waited %d s. The largest processes are listed.%s", _memory_text(run), run.memory_waited_msec / 1000, run.kind == "run" && run.reserved_mb > _min_free_mb() ? String(" --memory MB starts it with less.") : String());
 					run.result["largest_processes"] = NeoSystem::largest_processes(5);
 				}
 				continue;
 			}
 			run.memory_wait_msec = 0;
 			running += host ? 0 : 1;
+			run.memory_held_msec = 0;
 			if (!_start_run(run)) {
 				_end_run(run, "failed_to_start");
 			}
 		} else if (run.state == "running") {
-			if (run.start_place >= 0 && (now >= run.place_until_msec || FileAccess::exists(run.dir.path_join("began")))) {
-				NeoStartPlaces::leave(run.start_place);
-				run.start_place = -1;
+			int64_t used_mb = 0;
+			int64_t peak_mb = 0;
+			if (NeoSystem::process_memory(run.pid, used_mb, peak_mb)) {
+				run.peak_mb = MAX(run.peak_mb, peak_mb);
+			}
+			if (run.place_until_msec > 0 && (now >= run.place_until_msec || FileAccess::exists(run.dir.path_join("began")))) {
+				_leave_start_place(run);
+				run.place_until_msec = 0;
 			}
 			if (FileAccess::exists(run.dir.path_join("result.json"))) {
 				// The file is complete once it has its name, but a virus scanner can
@@ -1186,8 +1286,9 @@ void NeoOwner::_process_runs() {
 				// Nothing of the game has run by then, so it starts once more.
 				if (!run.restarted && !run.stop_requested && !run.timed_out && !FileAccess::exists(run.dir.path_join("began"))) {
 					DirAccess::rename_absolute(run.dir.path_join("log.txt"), run.dir.path_join("log.first.txt"));
-					NeoStartPlaces::leave(run.start_place);
-					run.start_place = -1;
+					_leave_start_place(run);
+					NeoMemory::release(run.memory_slot);
+					run.memory_slot = -1;
 					run.restarted = true;
 					run.state = "queued";
 					run.started_msec = 0;

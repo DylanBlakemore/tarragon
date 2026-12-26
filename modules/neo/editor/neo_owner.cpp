@@ -89,6 +89,7 @@ NeoOwner::NeoOwner() {
 
 	if (role != ROLE_TOOL) {
 		_begin_recovery();
+		_read_restart_note();
 	}
 	NeoGuard::install();
 
@@ -455,6 +456,9 @@ void NeoOwner::_drain_watcher() {
 void NeoOwner::_mark_dirty(const String &p_path) {
 	const uint64_t now = _now_msec();
 	dirty_paths.insert(p_path);
+	if (plugin_files.has(p_path)) {
+		plugin_files_touched.insert(p_path);
+	}
 	last_event_msec = now;
 	if (first_event_msec == 0) {
 		first_event_msec = now;
@@ -517,8 +521,9 @@ void NeoOwner::_schedule() {
 	}
 	_classify_sidecars();
 
-	const bool native =watcher.is_running() && !watcher.has_failed();
+	const bool native = watcher.is_running() && !watcher.has_failed();
 
+	bool asked = false; // A command that was waiting for the watcher can go on.
 	for (PendingSync &sync : pending) {
 		if (sync.resolved) {
 			continue;
@@ -545,6 +550,10 @@ void NeoOwner::_schedule() {
 			sync.needs_gen = completed_gen;
 		}
 		sync.resolved = true;
+		asked = true;
+	}
+	if (asked && _restart_if_needed()) {
+		return;
 	}
 
 	// Changes nobody asked about still get applied, after a short quiet period.
@@ -559,6 +568,22 @@ void NeoOwner::_schedule() {
 	}
 
 	if (requested_gen > inflight_gen && efs_idle) {
+		if (role == ROLE_HEADLESS && !plugin_files_touched.is_empty()) {
+			bool ready = false; // A command that has only just come in still waits for the watcher.
+			for (const PendingSync &sync : pending) {
+				ready = ready || sync.resolved;
+			}
+			if (ready) {
+				if (_restart_if_needed()) {
+					return;
+				}
+			} else {
+				_find_needed_restarts();
+				if (!needed_restarts.is_empty() && _restart_blocker().is_empty()) {
+					return; // The next command restarts the owner. A scan before that would import with the old plugin.
+				}
+			}
+		}
 		_start_scan();
 	}
 }
@@ -659,7 +684,7 @@ void NeoOwner::_finish_scan() {
 		// The editor reloads changed scripts as part of updating their
 		// documentation, which it skips when it has no window. Without this a
 		// headless owner would keep running the old code.
-		if (EditorNode::is_cmdline_mode()) {
+		if (EditorNode::is_cmdline_mode() && !plugin_files.has(path)) { // A plugin's scripts wait for the restart.
 			Ref<Script> script = ResourceCache::get_ref(path);
 			if (script.is_valid()) {
 				script->reload_from_file();
@@ -1054,6 +1079,7 @@ void NeoOwner::_complete_syncs() {
 	const bool efs_idle = !efs->is_scanning() && !efs->is_importing();
 	const uint64_t now = _now_msec();
 
+	bool said_restart = false;
 	Vector<PendingSync> waiting;
 	for (PendingSync &sync : pending) {
 		bool ready = first_scan_done && efs_idle && sync.resolved && completed_gen >= sync.needs_gen;
@@ -1109,6 +1135,7 @@ void NeoOwner::_complete_syncs() {
 				}
 			} else {
 				result = _build_sync_result(sync);
+				said_restart = true;
 			}
 			server.reply(sync.client, sync.id, result, bool(result["ok"]) ? NeoServer::EXIT_OK : NeoServer::EXIT_PROJECT_ERRORS);
 		} else if (now >= sync.deadline_msec) {
@@ -1118,6 +1145,9 @@ void NeoOwner::_complete_syncs() {
 		}
 	}
 	pending = waiting;
+	if (said_restart) {
+		restarted_report.clear();
+	}
 }
 
 Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
@@ -1340,6 +1370,7 @@ Dictionary NeoOwner::_build_sync_result(const PendingSync &p_sync) {
 	if (!crashes.is_empty()) {
 		result["crashes"] = crashes;
 	}
+	_append_restarts(result);
 	if (p_sync.watcher_timed_out) {
 		result["note"] = "The file watcher did not confirm delivery within 2 s, so a full timestamp scan ran instead.";
 	}
@@ -1384,6 +1415,10 @@ Dictionary NeoOwner::_status() const {
 	timing["last_check_scripts"] = last_check_count;
 	status["timing"] = timing;
 	status["import_cache"] = NeoImportStore::get_counts();
+	status["memory"] = _memory_status();
+	if (!needed_restarts.is_empty()) {
+		status["restart_needed"] = _needed_restarts_report();
+	}
 	int resources_with_problems = 0;
 	for (const KeyValue<String, ResourceState> &E : resource_states) {
 		if (!E.value.issues.is_empty()) {
@@ -1591,6 +1626,10 @@ void NeoOwner::_stat_file(const NeoServer::Request &p_request) {
 void NeoOwner::_handle(const NeoServer::Request &p_request) {
 	const String &method = p_request.method;
 
+	// These read what the last scan found, which may be waiting for a restart.
+	if (!needed_restarts.is_empty() && (method == "resource.read" || method == "fs.stat" || method == "class.info" || method == "project.get" || method == "project.set" || method == "export.get" || method == "export.set")) {
+		_restart_if_needed();
+	}
 	if (restart_expected && !method.begins_with("run.") && method != "handover" && method != "stop") {
 		_send_again(p_request.client, p_request.id);
 	} else if (method == "status") {

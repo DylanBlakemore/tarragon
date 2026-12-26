@@ -240,6 +240,11 @@ void NeoOwner::_after_scan_recovery() {
 	}
 	_release_skips();
 	recovery_look = true;
+	if (inflight_blind) {
+		for (const KeyValue<String, String> &E : plugin_files) {
+			plugin_files_touched.insert(E.key);
+		}
+	}
 }
 
 // Each frame, before the waiting syncs are answered.
@@ -260,6 +265,17 @@ void NeoOwner::_process_recovery() {
 			start_confirmed = true;
 			if (FileAccess::exists(recovery_path)) {
 				DirAccess::remove_absolute(recovery_path);
+			}
+		}
+		if (!plugins_known) {
+			_find_plugin_files();
+		}
+		if (recovery_look) {
+			recovery_look = false;
+			if (pending.is_empty()) {
+				_find_needed_restarts(); // Whoever asks next gets the restart.
+			} else {
+				_restart_if_needed();
 			}
 		}
 		return;

@@ -31,6 +31,7 @@
 #include "message_queue.h"
 
 #include "core/config/project_settings.h"
+#include "core/templates/pair.h"
 
 #include <cstdio>
 
@@ -65,6 +66,16 @@ void CallQueue::_add_page() {
 	pages_used++;
 }
 
+// neo: notes a call that has no room. The contents of the queue are listed for the
+// first one only, since a full queue tends to refuse a great many.
+bool CallQueue::_refuse() {
+	if (refused++ > 0) {
+		return false;
+	}
+	statistics();
+	return true;
+}
+
 Error CallQueue::push_callp(ObjectID p_id, const StringName &p_method, const Variant **p_args, int p_argcount, bool p_show_error) {
 	return push_callablep(Callable(p_id, p_method), p_args, p_argcount, p_show_error);
 }
@@ -92,9 +103,11 @@ Error CallQueue::push_callablep(const Callable &p_callable, const Variant **p_ar
 
 	if ((page_bytes[pages_used - 1] + room_needed) > uint32_t(PAGE_SIZE_BYTES)) {
 		if (pages_used == max_pages) {
-			fprintf(stderr, "Failed method: %s. Message queue out of memory. %s\n", String(p_callable).utf8().get_data(), error_text.utf8().get_data());
-			statistics();
+			const bool first = _refuse();
 			UNLOCK_MUTEX;
+			if (first) {
+				ERR_PRINT(vformat("Failed method: %s. The queue of deferred calls is full. %s", String(p_callable), error_text));
+			}
 			return ERR_OUT_OF_MEMORY;
 		}
 		_add_page();
@@ -143,10 +156,11 @@ Error CallQueue::push_set(ObjectID p_id, const StringName &p_prop, const Variant
 			if (ObjectDB::get_instance(p_id)) {
 				type = ObjectDB::get_instance(p_id)->get_class();
 			}
-			fprintf(stderr, "Failed set: %s: %s target ID: %s. Message queue out of memory. %s\n", type.utf8().get_data(), String(p_prop).utf8().get_data(), itos(p_id).utf8().get_data(), error_text.utf8().get_data());
-			statistics();
-
+			const bool first = _refuse();
 			UNLOCK_MUTEX;
+			if (first) {
+				ERR_PRINT(vformat("Failed set: %s: %s target ID: %s. The queue of deferred calls is full. %s", type, String(p_prop), itos(p_id), error_text));
+			}
 			return ERR_OUT_OF_MEMORY;
 		}
 		_add_page();
@@ -180,9 +194,11 @@ Error CallQueue::push_notification(ObjectID p_id, int p_notification) {
 
 	if ((page_bytes[pages_used - 1] + room_needed) > uint32_t(PAGE_SIZE_BYTES)) {
 		if (pages_used == max_pages) {
-			fprintf(stderr, "Failed notification: %d target ID: %s. Message queue out of memory. %s\n", p_notification, itos(p_id).utf8().get_data(), error_text.utf8().get_data());
-			statistics();
+			const bool first = _refuse();
 			UNLOCK_MUTEX;
+			if (first) {
+				ERR_PRINT(vformat("Failed notification: %d target ID: %s. The queue of deferred calls is full. %s", p_notification, itos(p_id), error_text));
+			}
 			return ERR_OUT_OF_MEMORY;
 		}
 		_add_page();
@@ -237,8 +253,10 @@ Error CallQueue::flush() {
 
 	flushing = true;
 
-	uint32_t i = 0;
-	uint32_t offset = 0;
+	uint32_t &i = flush_page;
+	uint32_t &offset = flush_offset;
+	i = 0;
+	offset = 0;
 
 	while (i < pages_used && offset < page_bytes[i]) {
 		Page *page = pages[i];
@@ -298,8 +316,15 @@ Error CallQueue::flush() {
 	page_bytes[0] = 0;
 	pages_used = 1;
 
+	i = 0;
+	offset = 0;
 	flushing = false;
+	const uint64_t lost = refused;
+	refused = 0;
 	UNLOCK_MUTEX;
+	if (lost > 0) {
+		ERR_PRINT(vformat("%d deferred calls were lost because their queue was full.", lost));
+	}
 	return OK;
 }
 
@@ -340,10 +365,28 @@ void CallQueue::clear() {
 
 	pages_used = 1;
 	page_bytes[0] = 0;
+	refused = 0;
 
 	UNLOCK_MUTEX;
 }
 
+// neo: the ten most frequent.
+template <typename K>
+static void _print_counts(const char *p_kind, const HashMap<K, int> &p_counts) {
+	Vector<Pair<int, String>> sorted;
+	for (const KeyValue<K, int> &E : p_counts) {
+		sorted.push_back(Pair<int, String>(-E.value, String(Variant(E.key))));
+	}
+	sorted.sort();
+	for (int i = 0; i < MIN(10, sorted.size()); i++) {
+		fprintf(stdout, "%s %s: %d.\n", p_kind, sorted[i].second.utf8().get_data(), -sorted[i].first);
+	}
+	if (sorted.size() > 10) {
+		fprintf(stdout, "%s: %d others.\n", p_kind, int(sorted.size()) - 10);
+	}
+}
+
+// neo: this counts the messages and leaves them as they are. They are still to be called.
 void CallQueue::statistics() {
 	LOCK_MUTEX;
 	HashMap<StringName, int> set_count;
@@ -351,12 +394,10 @@ void CallQueue::statistics() {
 	HashMap<Callable, int> call_count;
 	int null_count = 0;
 
-	for (uint32_t i = 0; i < pages_used; i++) {
-		uint32_t offset = 0;
+	for (uint32_t i = flush_page; i < pages_used; i++) {
+		uint32_t offset = i == flush_page ? flush_offset : 0;
 		while (offset < page_bytes[i]) {
 			Page *page = pages[i];
-
-			//lock on each iteration, so a call can re-add itself to the message queue
 
 			Message *message = (Message *)&page->data[offset];
 
@@ -403,38 +444,20 @@ void CallQueue::statistics() {
 			}
 			if (null_target) {
 				// Object was deleted.
-				fprintf(stdout, "Object was deleted while awaiting a callback.\n");
-
 				null_count++;
 			}
 
 			offset += advance;
-
-			if ((message->type & FLAG_MASK) != TYPE_NOTIFICATION) {
-				Variant *args = (Variant *)(message + 1);
-				for (int k = 0; k < message->args; k++) {
-					args[k].~Variant();
-				}
-			}
-
-			message->~Message();
 		}
 	}
 
 	fprintf(stdout, "TOTAL PAGES: %d (%d bytes).\n", pages_used, pages_used * PAGE_SIZE_BYTES);
 	fprintf(stdout, "NULL count: %d.\n", null_count);
 
-	for (const KeyValue<StringName, int> &E : set_count) {
-		fprintf(stdout, "SET %s: %d.\n", String(E.key).utf8().get_data(), E.value);
-	}
-
-	for (const KeyValue<Callable, int> &E : call_count) {
-		fprintf(stdout, "CALL %s: %d.\n", String(E.key).utf8().get_data(), E.value);
-	}
-
-	for (const KeyValue<int, int> &E : notify_count) {
-		fprintf(stdout, "NOTIFY %d: %d.\n", E.key, E.value);
-	}
+	_print_counts("SET", set_count);
+	_print_counts("CALL", call_count);
+	_print_counts("NOTIFY", notify_count);
+	fflush(stdout);
 
 	UNLOCK_MUTEX;
 }
@@ -503,8 +526,9 @@ void MessageQueue::set_thread_singleton_override(CallQueue *p_thread_singleton) 
 
 MessageQueue::MessageQueue() :
 		CallQueue(nullptr,
-				int(GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "memory/limits/message_queue/max_size_mb", PROPERTY_HINT_RANGE, "1,512,1,or_greater"), 32)) * 1024 * 1024 / PAGE_SIZE_BYTES,
-				"Message queue out of memory. Try increasing 'memory/limits/message_queue/max_size_mb' in project settings.") {
+				// neo: 32 by default in Godot. Memory is taken as the queue fills.
+				uint32_t(CLAMP(int64_t(GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "memory/limits/message_queue/max_size_mb", PROPERTY_HINT_RANGE, "1,512,1,or_greater"), 256)), int64_t(1), int64_t(1024 * 1024)) * 1024 * 1024 / PAGE_SIZE_BYTES),
+				"Try increasing 'memory/limits/message_queue/max_size_mb' in project settings.") {
 	ERR_FAIL_COND_MSG(main_singleton != nullptr, "A MessageQueue singleton already exists.");
 	main_singleton = this;
 }

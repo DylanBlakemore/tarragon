@@ -316,8 +316,14 @@ class NeoOwner : public EditorPlugin {
 		uint64_t last_used_msec = 0;
 		uint64_t kill_at_msec = 0; // Set once a stop was asked for.
 		uint64_t result_seen_msec = 0;
-		uint64_t memory_wait_msec = 0; // Since when it waits for memory.
+		uint64_t memory_wait_msec = 0; // Since when it waits for memory that no run will give back.
+		uint64_t memory_held_msec = 0; // Since when it waits for memory at all.
 		uint64_t memory_waited_msec = 0; // How long it did.
+		String memory_wait_text; // For what.
+		int64_t reserved_mb = 0; // What its target used before. 0 when it never ran.
+		int64_t needed_mb = 0; // To start.
+		int64_t peak_mb = 0;
+		int memory_slot = -1; // Its entry in NeoMemory.
 		double timeout_sec = 120.0;
 		bool stop_requested = false;
 		bool timed_out = false;
@@ -487,11 +493,44 @@ class NeoOwner : public EditorPlugin {
 	void _process_recovery();
 	void _send_again(uint64_t p_client, const Variant &p_id);
 
+	// Files this process loaded and cannot replace: editor plugins with the scripts
+	// they use, and native libraries (stage 9, neo_owner_restart.cpp).
+	struct NeededRestart {
+		String path;
+		String reason;
+		String stamp; // Names the version on disk.
+	};
+	bool plugins_known = false;
+	Array plugins_enabled; // As the editor started with them.
+	HashMap<String, String> plugin_files; // With the MD5 of what was loaded.
+	HashSet<String> plugin_files_touched;
+	HashSet<String> extensions_listed; // Extensions the engine tried to load as it started.
+	Vector<NeededRestart> needed_restarts;
+	HashMap<String, String> restarted_for; // What this process was started for. Not a second time.
+	Array restarted_report; // The same, until a sync has said it.
+	void _read_restart_note();
+	void _find_plugin_files();
+	void _find_needed_restarts();
+	String _restart_blocker() const;
+	bool _restart_if_needed();
+	void _make_way();
+	Array _needed_restarts_report() const;
+	void _append_restarts(Dictionary &r_result);
+
 	// Memory for runs (neo_owner_runs.cpp).
 	int64_t free_mb = -1;
 	int64_t free_physical_mb = -1;
-	bool _memory_for_run(int p_starting);
-	String _memory_text() const;
+	enum MemoryAnswer {
+		MEMORY_ENOUGH,
+		MEMORY_OTHERS_START, // There will be enough once other starts are over.
+		MEMORY_RESERVED, // Runs that are live hold it, or are going to.
+		MEMORY_SHORT, // No run gives it back.
+	};
+	MemoryAnswer _memory_for_run(Run &r_run, int p_starting);
+	void _leave_start_place(Run &r_run);
+	static String _memory_key(const Run &p_run);
+	String _memory_text(const Run &p_run) const;
+	static Dictionary _memory_status();
 
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);

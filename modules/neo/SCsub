@@ -42,7 +42,7 @@ if env.editor_build and os.path.exists(File("cli/neo_cli.cpp").srcnode().abspath
         if env.msvc:
             env_cli.Append(LINKFLAGS=["/SUBSYSTEM:CONSOLE", "ws2_32.lib", "shell32.lib"])
         else:
-            env_cli.Append(LINKFLAGS=["-Wl,--subsystem,console"])
+            env_cli.Append(LINKFLAGS=["-Wl,--subsystem,console", "-s"])
             env_cli.Append(LIBS=["ws2_32", "shell32"])
     else:
         env_cli.Append(LIBS=["pthread"])

@@ -140,6 +140,8 @@ static const char *USAGE =
 		"                      --report name=EXPR    A value to read at the end.\n"
 		"                      --expect name=EXPR    Must be true at the end.\n"
 		"                      --resolution WxH  --show  --real-user-dir\n"
+		"                      --memory MB           Start with this much to be had, in\n"
+		"                                            place of the most it used before.\n"
 		"                      --detach              Print the id and return. The run\n"
 		"                                            then keeps real time (--fast\n"
 		"                                            steps it as fast as it goes).\n"
@@ -1086,8 +1088,9 @@ static std::string without_colours(const std::string &p_text) {
 	return out;
 }
 
-// The last lines of the owner's log from p_from on, without progress reports and
-// the lines of a backtrace that hold nothing but an address.
+// The last lines of the owner's log from p_from on, without progress reports. Of a
+// backtrace of the engine it keeps the first eight functions, since what was said
+// before the crash has to fit as well.
 static std::vector<std::string> log_lines(const std::string &p_root, size_t p_from, size_t p_count) {
 	std::string text;
 	std::vector<std::string> out;
@@ -1097,7 +1100,16 @@ static std::vector<std::string> log_lines(const std::string &p_root, size_t p_fr
 	if (p_from <= text.size()) {
 		text = text.substr(p_from);
 	}
+	int functions = 0;
 	for (const std::string &line : split_lines(without_colours(text))) {
+		if (line.size() > 1 && line[0] == '[' && isdigit((unsigned char)line[1]) && line.find("] ") != std::string::npos && line.find("% ]") == std::string::npos) {
+			const bool nameless = line.size() > 3 && line.compare(line.size() - 3, 3, "???") == 0;
+			if (nameless || ++functions > 8) {
+				continue;
+			}
+		} else if (line.find("Dumping the backtrace") == 0) {
+			functions = 0;
+		}
 		const bool progress = line[0] == '[' && (line.find("% ]") < 8 || line.find("DONE ]") < 4);
 		if (line.empty() || progress || line.find("no debug info in PE/COFF") != std::string::npos || line.find("====") == 0 || line.find("-- END OF") == 0) {
 			continue;
@@ -2485,7 +2497,7 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			break;
 		}
 		const bool is_pair = word == "--set" || word == "--report" || word == "--expect";
-		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every";
+		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every" || word == "--memory";
 		const bool is_number = word == "--seconds" || word == "--timeout";
 		const bool is_text = word == "--until" || word == "--start-when" || word == "--resolution" || word == "--as" || word == "--capture" || word == "--input" ||
 				word == "--film" || word == "--film-while" || word == "--label" || word == "--crop" || word == "--film-size" || word == "--draw" || word == "--play" || word == "--record" || word == "--checkpoint";
@@ -2505,7 +2517,7 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			if (!is_integer_text(value)) {
 				return emit_error(EXIT_USAGE, word + " needs a whole number.");
 			}
-			add(word == "--capture-every" ? "capture_every" : (word == "--checkpoint-every" ? "checkpoint_every" : word.substr(2)), value);
+			add(word == "--capture-every" ? "capture_every" : (word == "--checkpoint-every" ? "checkpoint_every" : (word == "--memory" ? "memory_mb" : word.substr(2))), value);
 		} else if (is_number) {
 			const std::string &value = words[++i];
 			if (!is_number_text(value)) {

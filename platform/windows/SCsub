@@ -47,6 +47,8 @@ common_win_wrap = [
 ]
 
 env_wrap = env.Clone()
+if not env.msvc and not env["debug_symbols"] and env["function_names"]:
+    env_wrap.Append(LINKFLAGS=["-s"])
 
 if env["arch"] == "x86_64" and env["library_type"] == "executable":
     env_cpp_check = env.Clone()
@@ -168,5 +170,9 @@ if not env.msvc:
         env.AddPostAction(prog, env.Run(platform_windows_builders.make_debug_mingw))
         if env["windows_subsystem"] == "gui":
             env.AddPostAction(prog_wrap, env.Run(platform_windows_builders.make_debug_mingw))
+    elif env["function_names"]:
+        # neo: the symbol table alone gives a crash backtrace its function names, and
+        # needs no other compiler flags.
+        env.AddPostAction(prog, env.Run(platform_windows_builders.make_function_names))
 
 env.platform_sources += sources

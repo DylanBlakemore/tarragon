@@ -317,6 +317,8 @@ class EditorFileSystem : public Node {
 	Mutex update_script_mutex;
 	HashMap<String, ScriptClassInfoUpdate> update_script_paths;
 	HashSet<String> update_script_paths_documentation;
+	bool updating_script_classes = false; // neo
+	bool updating_script_documentation = false; // neo
 	void _queue_update_script_class(const String &p_path, const ScriptClassInfoUpdate &p_script_update);
 	void _update_script_classes();
 	void _update_script_documentation();
@@ -326,6 +328,7 @@ class EditorFileSystem : public Node {
 
 	Mutex update_scene_mutex;
 	HashSet<String> update_scene_paths;
+	bool updating_scene_groups = false; // neo
 	void _queue_update_scene_groups(const String &p_path);
 	void _update_scene_groups();
 	void _update_pending_scene_groups();

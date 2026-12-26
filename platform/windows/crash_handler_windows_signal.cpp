@@ -66,6 +66,9 @@ struct CrashHandlerData {
 	uint64_t pc = 0;
 	HANDLE process = nullptr;
 	bool sym_ok = false;
+	uint64_t image_begin = 0;
+	uint64_t image_end = 0;
+	bool named = false; // neo: this address was printed with the name from the symbol table.
 };
 
 struct module_data {
@@ -99,6 +102,27 @@ public:
 		return ret;
 	}
 };
+
+int symbol_callback(void *data, uintptr_t pc, const char *filename, int lineno, const char *function);
+
+// neo: a build without debugging information still has its symbol table, which
+// knows the function an address is in.
+static void name_callback(void *data, uintptr_t pc, const char *name, uintptr_t value, uintptr_t size) {
+	if (name) {
+		reinterpret_cast<CrashHandlerData *>(data)->named = true;
+		symbol_callback(data, pc, nullptr, 0, name);
+	}
+}
+
+static void ignore_error(void *data, const char *msg, int errnum) {}
+
+static bool print_symbol_name(CrashHandlerData *p_data) {
+	p_data->named = false;
+	if (p_data->pc >= p_data->image_begin && p_data->pc < p_data->image_end) {
+		backtrace_syminfo(p_data->state, p_data->pc - p_data->offset, &name_callback, &ignore_error, p_data);
+	}
+	return p_data->named;
+}
 
 int symbol_callback(void *data, uintptr_t pc, const char *filename, int lineno, const char *function) {
 	CrashHandlerData *ch_data = reinterpret_cast<CrashHandlerData *>(data);
@@ -138,7 +162,10 @@ int symbol_callback(void *data, uintptr_t pc, const char *filename, int lineno, 
 				free(demangled);
 			}
 		}
-		print_error(vformat("[%d] %x (%s+%x) - %s (%s:%d)", ch_data->index++, ch_data->pc, mod_name, ch_data->pc - offset, String::utf8(fname), String::utf8(filename), lineno));
+		const String at = filename ? vformat(" (%s:%d)", String::utf8(filename), lineno) : String();
+		print_error(vformat("[%d] %x (%s+%x) - %s%s", ch_data->index++, ch_data->pc, mod_name, ch_data->pc - offset, String::utf8(fname), at));
+	} else if (print_symbol_name(ch_data)) {
+		return 0;
 	} else if ((int64_t)ch_data->pc > 0) {
 		print_error(vformat("[%d] %x (%s+%x) - ???", ch_data->index++, ch_data->pc, mod_name, ch_data->pc - offset));
 	}
@@ -147,6 +174,9 @@ int symbol_callback(void *data, uintptr_t pc, const char *filename, int lineno, 
 
 void error_callback(void *data, const char *msg, int errnum) {
 	CrashHandlerData *ch_data = reinterpret_cast<CrashHandlerData *>(data);
+	if (ch_data->index > 0 && errnum == -1 && print_symbol_name(ch_data)) {
+		return;
+	}
 	if (ch_data->index == 0) {
 		print_error(vformat("Error(%d): %s", errnum, String::utf8(msg)));
 	} else {
@@ -381,6 +411,8 @@ extern void CrashHandlerException(int signal) {
 	GetModuleInformation(GetCurrentProcess(), GetModuleHandle(nullptr), &mi, sizeof(mi));
 	int64_t image_mem_base = reinterpret_cast<int64_t>(mi.lpBaseOfDll);
 	int64_t image_file_base = get_image_base(exec_path);
+	data.image_begin = image_mem_base;
+	data.image_end = data.image_begin + mi.SizeOfImage;
 	data.offset = image_mem_base - image_file_base;
 
 	std::vector<module_data> modules;

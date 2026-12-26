@@ -177,6 +177,13 @@ opts.Add(
 )
 opts.Add(BoolVariable("debug_symbols", "Build with debugging symbols", False))
 opts.Add(BoolVariable("separate_debug_symbols", "Extract debugging symbols to a separate file", False))
+opts.Add(
+    BoolVariable(
+        "function_names",
+        "Without debug_symbols, keep the names of functions in a file beside the executable, for crash backtraces (Windows with MinGW only)",
+        True,
+    )
+)
 opts.Add(BoolVariable("debug_paths_relative", "Make file paths in debug symbols relative (if supported)", False))
 opts.Add(
     EnumVariable(
@@ -887,6 +894,8 @@ else:
         elif methods.using_emcc(env):
             # Emscripten can use separate -s for build options, so pass the alias directly to the linker.
             env.AppendUnique(LINKFLAGS=["-Wl,-s"])
+        elif env["platform"] == "windows" and env["function_names"]:
+            pass  # neo: platform/windows/SCsub takes them out once they are saved.
         else:
             env.AppendUnique(LINKFLAGS=["-s"])
 

@@ -88,6 +88,49 @@ Array NeoSystem::largest_processes(int p_count) {
 	return out;
 }
 
+bool NeoSystem::process_memory(int64_t p_pid, int64_t &r_mb, int64_t &r_peak_mb) {
+	r_mb = 0;
+	r_peak_mb = 0;
+	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(p_pid));
+	if (!process) {
+		return false;
+	}
+	PROCESS_MEMORY_COUNTERS_EX counters = {};
+	counters.cb = sizeof(counters);
+	const bool known = GetProcessMemoryInfo(process, (PROCESS_MEMORY_COUNTERS *)&counters, sizeof(counters));
+	CloseHandle(process);
+	if (known) {
+		r_mb = int64_t(counters.PrivateUsage / (1024 * 1024));
+		r_peak_mb = int64_t(counters.PeakPagefileUsage / (1024 * 1024));
+	}
+	return known;
+}
+
+int64_t NeoSystem::process_started(int64_t p_pid) {
+	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(p_pid));
+	if (!process) {
+		return 0;
+	}
+	FILETIME created = {};
+	FILETIME ended = {};
+	FILETIME kernel = {};
+	FILETIME user = {};
+	DWORD code = 0;
+	int64_t started = 0;
+	if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE && GetProcessTimes(process, &created, &ended, &kernel, &user)) {
+		started = (int64_t(created.dwHighDateTime) << 32) | int64_t(created.dwLowDateTime);
+	}
+	CloseHandle(process);
+	return started;
+}
+
+void *NeoSystem::shared_memory(const String &p_name, size_t p_size) {
+	const Char16String wide = ("Local\\neogodot-" + p_name).utf16();
+	// The handle stays open on purpose. The memory lasts as long as a process has one.
+	HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(p_size), (LPCWSTR)wide.get_data());
+	return mapping ? MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, p_size) : nullptr;
+}
+
 uint64_t NeoSystem::current_thread() {
 	return GetCurrentThreadId();
 }
@@ -183,6 +226,7 @@ static const uint32_t ABORT_CODE = 0xC0000409;
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 static int64_t _meminfo_mb(const char *const *p_names) {
@@ -214,6 +258,47 @@ int64_t NeoSystem::free_physical_mb() {
 
 Array NeoSystem::largest_processes(int p_count) {
 	return Array();
+}
+
+bool NeoSystem::process_memory(int64_t p_pid, int64_t &r_mb, int64_t &r_peak_mb) {
+	r_mb = 0;
+	r_peak_mb = 0;
+	Ref<FileAccess> file = FileAccess::open(vformat("/proc/%d/status", p_pid), FileAccess::READ);
+	if (file.is_null()) {
+		return false;
+	}
+	while (!file->eof_reached()) {
+		const String line = file->get_line();
+		const int64_t mb = line.get_slicec(':', 1).strip_edges().get_slicec(' ', 0).to_int() / 1024;
+		if (line.begins_with("VmRSS:") || line.begins_with("VmSwap:")) {
+			r_mb += mb;
+		} else if (line.begins_with("VmHWM:")) {
+			r_peak_mb = mb;
+		}
+	}
+	r_peak_mb = MAX(r_peak_mb, r_mb);
+	return true;
+}
+
+int64_t NeoSystem::process_started(int64_t p_pid) {
+	Ref<FileAccess> file = FileAccess::open(vformat("/proc/%d/stat", p_pid), FileAccess::READ);
+	if (file.is_null()) {
+		return 0;
+	}
+	// The name in the second field can hold spaces and brackets.
+	const PackedStringArray fields = file->get_line().get_slice(") ", 1).split(" ");
+	return fields.size() > 19 && fields[0] != "Z" ? fields[19].to_int() : 0;
+}
+
+void *NeoSystem::shared_memory(const String &p_name, size_t p_size) {
+	const String path = vformat("/tmp/neogodot-%d-%s", int64_t(getuid()), p_name);
+	const int file = ::open(path.utf8().get_data(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (file < 0) {
+		return nullptr;
+	}
+	void *memory = ftruncate(file, off_t(p_size)) == 0 ? mmap(nullptr, p_size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0) : MAP_FAILED;
+	::close(file);
+	return memory == MAP_FAILED ? nullptr : memory;
 }
 
 uint64_t NeoSystem::current_thread() {

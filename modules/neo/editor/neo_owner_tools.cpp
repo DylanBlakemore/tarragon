@@ -11,6 +11,7 @@
 #include "neo_owner.h"
 
 #include "core/config/engine.h"
+#include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "editor/doc/doc_tools.h"
 #include "editor/doc/editor_help.h"
@@ -73,6 +74,7 @@ void NeoOwner::_register_tools() {
 						   "Call it after you create, edit, move or delete project files and before you run, inspect or test anything. "
 						   "Returns: changed and removed paths, imported files, classes added and removed, and errors (script parse and type errors, failed imports, scenes and resources that do not load or that hold data the engine drops) each with path and message, and line and column where there is one. "
 						   "\"unformatted\" lists changed scenes and resources that are valid and that the engine would write differently. "
+						   "\"restart_needed\" lists changed editor plugins and native libraries that this process cannot take up, and \"restart\" says when it will; a headless owner restarts by itself when nothing runs, and lists them under \"restarted_for\". "
 						   "\"ok\" is false when the project has errors. It validates the scripts that changed, the scripts that use something that changed in them, and the ones that already had errors. A scene broken by a change to a script shows up in neo_check.";
 		tool.input_schema = _schema(properties);
 		tool.method = "sync";
@@ -222,7 +224,7 @@ void NeoOwner::_register_tools() {
 		NeoServer::Tool tool;
 		tool.name = "neo_status";
 		tool.title = "Engine status";
-		tool.description = "What the engine process is doing: whether it is ready, scanning or importing, how many files and classes it knows, how many scripts have errors, and whether it is a headless owner or an editor window. Answers at once even during a long import.";
+		tool.description = "What the engine process is doing: whether it is ready, scanning or importing, how many files and classes it knows, how many scripts have errors, and whether it is a headless owner or an editor window. \"memory\" shows what is free and what the live runs of all projects use and are expected to. Answers at once even during a long import.";
 		tool.input_schema = _schema(Dictionary());
 		tool.method = "status";
 		tool.read_only = true;
@@ -330,6 +332,7 @@ void NeoOwner::_register_tools() {
 		properties["args"] = _string_list("Arguments for the game, as it reads them with OS.get_cmdline_user_args().");
 		properties["show"] = _property("boolean", "Show the window and run in real time. Default false: the window is never shown, takes no focus, and the game runs as fast as it can at a fixed step.");
 		properties["real_user_dir"] = _property("boolean", "Let the run read and write the project's real user:// folder. Default false: each run gets an empty user:// of its own, so it cannot touch saved games.");
+		properties["memory_mb"] = _property("integer", "Memory in MB to reserve for this run in place of the most its target used before (peak_memory_mb in the result). A run starts once that much is free and not expected by other runs.");
 		properties["detach"] = _property("boolean", "Return at once with the run's id instead of waiting for it to end. Drive it with neo_run_input, neo_run_eval and neo_run_capture and end it with neo_run_stop. A detached run keeps real time, like a played game.");
 		properties["realtime"] = _property("boolean", "Keep real time instead of stepping as fast as the machine goes. Default: true for a detached run, false otherwise. Exact tick numbers for input hold only when this is false.");
 		properties["client"] = _property("string", "A name for the owner of this run. Defaults to this connection. Another owner's run is not stopped, restarted or sent input without force.");
@@ -761,6 +764,11 @@ void NeoOwner::_class_info(const NeoServer::Request &p_request) {
 	}
 
 	const DocData::ClassDoc *found = docs->class_list.getptr(name);
+	if (!found && ClassDB::class_exists(name)) {
+		// The editor documents the classes of extensions some time after it loads them.
+		docs->generate(DocTools::GENERATE_FLAG_SKIP_BASIC_TYPES | DocTools::GENERATE_FLAG_EXTENSION_CLASSES_ONLY);
+		found = docs->class_list.getptr(name);
+	}
 	if (!found) {
 		// Wrong case is the usual mistake. Otherwise offer the names that contain
 		// the text, shortest first.

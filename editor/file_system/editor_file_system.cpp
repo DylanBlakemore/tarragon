@@ -2185,10 +2185,14 @@ void EditorFileSystem::_update_script_classes() {
 	}
 
 	{
-		MutexLock update_script_lock(update_script_mutex);
+		// neo: a progress step can run a whole editor frame, and a file registered in
+		// it runs this function again. So each file leaves the list before it is
+		// worked on, and whoever comes finds what is left, new files included.
+		const bool nested = updating_script_classes;
+		updating_script_classes = true;
 
 		EditorProgress *ep = nullptr;
-		if (update_script_paths.size() > 1) {
+		if (!nested && update_script_paths.size() > 1) {
 			if (MessageQueue::get_singleton()->is_flushing()) {
 				// Use background progress when message queue is flushing.
 				ep = memnew(EditorProgress("update_scripts_classes", TTR("Registering global classes..."), update_script_paths.size(), false, true));
@@ -2198,16 +2202,29 @@ void EditorFileSystem::_update_script_classes() {
 		}
 
 		int step_count = 0;
-		for (const KeyValue<String, ScriptClassInfoUpdate> &E : update_script_paths) {
-			_register_global_class_script(E.key, E.key, E.value);
+		while (true) {
+			String path;
+			ScriptClassInfoUpdate update;
+			{
+				MutexLock update_script_lock(update_script_mutex);
+				if (update_script_paths.is_empty()) {
+					break;
+				}
+				HashMap<String, ScriptClassInfoUpdate>::Iterator first = update_script_paths.begin();
+				path = first->key;
+				update = first->value;
+				update_script_paths.remove(first);
+			}
+			_register_global_class_script(path, path, update);
 			if (ep) {
-				ep->step(E.value.name, step_count++, false);
+				ep->step(update.name, step_count++, false);
 			}
 		}
 
-		memdelete(ep);
-
-		update_script_paths.clear();
+		if (ep) {
+			memdelete(ep);
+		}
+		updating_script_classes = nested;
 	}
 
 	EditorNode::get_editor_data().script_class_save_global_classes();
@@ -2228,10 +2245,12 @@ void EditorFileSystem::_update_script_documentation() {
 		return;
 	}
 
-	MutexLock update_script_lock(update_script_mutex);
+	// neo: as in _update_script_classes().
+	const bool nested = updating_script_documentation;
+	updating_script_documentation = true;
 
 	EditorProgress *ep = nullptr;
-	if (update_script_paths_documentation.size() > 1) {
+	if (!nested && update_script_paths_documentation.size() > 1) {
 		if (MessageQueue::get_singleton()->is_flushing()) {
 			// Use background progress when message queue is flushing.
 			ep = memnew(EditorProgress("update_script_paths_documentation", TTR("Updating scripts documentation"), update_script_paths_documentation.size(), false, true));
@@ -2241,7 +2260,16 @@ void EditorFileSystem::_update_script_documentation() {
 	}
 
 	int step_count = 0;
-	for (const String &path : update_script_paths_documentation) {
+	while (true) {
+		String path;
+		{
+			MutexLock update_script_lock(update_script_mutex);
+			if (update_script_paths_documentation.is_empty()) {
+				break;
+			}
+			path = *update_script_paths_documentation.begin();
+			update_script_paths_documentation.erase(path);
+		}
 		int index = -1;
 		EditorFileSystemDirectory *efd = find_file(path, &index);
 
@@ -2302,9 +2330,10 @@ void EditorFileSystem::_update_script_documentation() {
 		}
 	}
 
-	memdelete(ep);
-
-	update_script_paths_documentation.clear();
+	if (ep) {
+		memdelete(ep);
+	}
+	updating_script_documentation = nested;
 }
 
 bool EditorFileSystem::_should_reload_script(const String &p_path) {
@@ -2348,15 +2377,27 @@ void EditorFileSystem::_update_scene_groups() {
 		return;
 	}
 
+	// neo: as in _update_script_classes().
+	const bool nested = updating_scene_groups;
+	updating_scene_groups = true;
+
 	EditorProgress *ep = nullptr;
-	if (update_scene_paths.size() > 20) {
+	if (!nested && update_scene_paths.size() > 20) {
 		ep = memnew(EditorProgress("update_scene_groups", TTR("Updating Scene Groups"), update_scene_paths.size()));
 	}
 	int step_count = 0;
 
 	{
-		MutexLock update_scene_lock(update_scene_mutex);
-		for (const String &path : update_scene_paths) {
+		while (true) {
+			String path;
+			{
+				MutexLock update_scene_lock(update_scene_mutex);
+				if (update_scene_paths.is_empty()) {
+					break;
+				}
+				path = *update_scene_paths.begin();
+				update_scene_paths.erase(path);
+			}
 			ProjectSettings::get_singleton()->remove_scene_groups_cache(path);
 
 			int index = -1;
@@ -2377,8 +2418,10 @@ void EditorFileSystem::_update_scene_groups() {
 			}
 		}
 
-		memdelete(ep);
-		update_scene_paths.clear();
+		if (ep) {
+			memdelete(ep);
+		}
+		updating_scene_groups = nested;
 	}
 
 	ProjectSettings::get_singleton()->save_scene_groups_cache();
