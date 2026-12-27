@@ -256,6 +256,9 @@ void _add_input(Trace *p_trace, const String &p_kind, const String &p_name) {
 }
 
 void _on_path(TarragonInputs::Kind p_kind, const String &p_path) {
+	if (p_kind == TarragonInputs::FOLDER_LISTED) {
+		return;
+	}
 	Trace *trace = current;
 	if (!trace || held > 0 || p_path.is_empty()) {
 		return;

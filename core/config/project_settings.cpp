@@ -1423,6 +1423,12 @@ const HashMap<StringName, PropertyInfo> &ProjectSettings::get_custom_property_in
 	return custom_prop_info;
 }
 
+void ProjectSettings::tarragon_use_pack() {
+	DirAccess::make_default<DirAccessPack>(DirAccess::ACCESS_RESOURCES);
+	using_datapack = true;
+	resource_path = String();
+}
+
 bool ProjectSettings::is_using_datapack() const {
 	return using_datapack;
 }

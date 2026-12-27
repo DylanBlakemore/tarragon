@@ -578,6 +578,18 @@ Dictionary TarragonOwner::_op_run(PendingSync &r_sync) {
 	args.push_back(run->dir.path_join("spec.json"));
 	args.push_back("--log-file");
 	args.push_back(run->dir.path_join("log.txt"));
+	const Variant as_exported = params.get("as_exported", false);
+	if (as_exported.get_type() == Variant::STRING || bool(as_exported)) {
+		Dictionary info;
+		const Vector<String> needed = { scene, gym_path, play_script };
+		if (!_list_exported_files(run->dir, as_exported.get_type() == Variant::STRING ? String(as_exported) : String(), needed, info, error)) {
+			_end_run(*run, "stopped");
+			return _refusal(error);
+		}
+		args.push_back("--tarragon-as-exported");
+		args.push_back(run->dir);
+		spec["as_exported"] = info;
+	}
 	if (!bool(params.get("real_user_dir", false))) {
 		const String user_dir = run->dir.path_join("user");
 		DirAccess::make_dir_recursive_absolute(user_dir);
@@ -692,6 +704,9 @@ void TarragonOwner::_end_run(Run &r_run, const String &p_fallback_reason) {
 	if (r_run.restarted) {
 		const bool logged = FileAccess::exists(r_run.dir.path_join("log.first.txt"));
 		result["restarted"] = String("The first process ended before the game began, so the run was started again.") + (logged ? " Its log is log.first.txt." : "");
+	}
+	if (r_run.spec.has("as_exported")) {
+		result["as_exported"] = r_run.spec["as_exported"];
 	}
 	if (r_run.spec.has("default_stop")) {
 		result["note"] = "No --frames, --seconds or --until was given, so the run stopped after one second of game time.";

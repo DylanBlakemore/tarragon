@@ -9,7 +9,7 @@ def configure(env):
 
 
 def get_doc_classes():
-    return ["TarragonFilm", "TarragonGym", "TarragonPlay", "TarragonPlayCamera", "TarragonPlayDriver"]
+    return ["TarragonBake", "TarragonFilm", "TarragonGym", "TarragonPlay", "TarragonPlayCamera", "TarragonPlayDriver"]
 
 
 def get_doc_path():

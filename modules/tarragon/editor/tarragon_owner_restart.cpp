@@ -229,6 +229,9 @@ String TarragonOwner::_restart_blocker() const {
 	if (!tree_checks.is_empty()) {
 		return "A commit is being checked. The first command after it restarts the owner.";
 	}
+	if (!bake_jobs.is_empty() || !export_checks.is_empty()) {
+		return "A bake or an export is under way. The first command after it restarts the owner.";
+	}
 	for (const PendingSync &sync : pending) {
 		if (sync.op_done) {
 			return vformat("\"%s\" is being finished. The next command restarts the owner.", sync.op);

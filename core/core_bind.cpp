@@ -144,6 +144,7 @@ String ResourceLoader::get_resource_type(const String &p_path) {
 }
 
 Vector<String> ResourceLoader::list_directory(const String &p_directory) {
+	TarragonInputs::note(TarragonInputs::FOLDER_LISTED, p_directory);
 	return ::ResourceLoader::list_directory(p_directory);
 }
 

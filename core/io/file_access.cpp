@@ -38,6 +38,7 @@
 #include "core/io/file_access_pack.h"
 #include "core/io/marshalls.h"
 #include "core/io/resource_uid.h"
+#include "core/io/tarragon_exported.h"
 #include "core/io/tarragon_hooks.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -161,6 +162,14 @@ Error FileAccess::reopen(const String &p_path, int p_mode_flags) {
 
 Ref<FileAccess> FileAccess::open(const String &p_path, int p_mode_flags, Error *r_error) {
 	TarragonInputs::note((p_mode_flags & WRITE) ? TarragonInputs::FILE_WRITTEN : TarragonInputs::FILE_READ, p_path);
+
+	if (unlikely(TarragonExported::is_active()) && (p_mode_flags & WRITE) && p_path.begins_with("res://")) {
+		TarragonExported::refuse_write(p_path, "Cannot write");
+		if (r_error) {
+			*r_error = ERR_FILE_CANT_WRITE;
+		}
+		return Ref<FileAccess>();
+	}
 
 	//try packed data first
 

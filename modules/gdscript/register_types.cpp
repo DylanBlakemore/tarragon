@@ -56,6 +56,7 @@
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/io/tarragon_exported.h"
 #include "core/object/class_db.h"
 
 #ifdef TOOLS_ENABLED
@@ -135,8 +136,21 @@ static void _editor_init() {
 
 #endif // TOOLS_ENABLED
 
+#ifdef TOOLS_ENABLED
+// What GDScriptExportPlugin stores for a script by default.
+static Vector<uint8_t> _exported_tokens(const Vector<uint8_t> &p_source) {
+	if (p_source.is_empty()) {
+		return Vector<uint8_t>();
+	}
+	return GDScriptTokenizerBuffer::parse_code_string(String::utf8(reinterpret_cast<const char *>(p_source.ptr()), p_source.size()), GDScriptTokenizerBuffer::COMPRESS_ZSTD);
+}
+#endif // TOOLS_ENABLED
+
 void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
+#ifdef TOOLS_ENABLED
+		TarragonExported::script_tokens = _exported_tokens;
+#endif
 		GDREGISTER_CLASS(GDScript);
 		GDREGISTER_INTERNAL_CLASS(GDScriptFunctionState);
 

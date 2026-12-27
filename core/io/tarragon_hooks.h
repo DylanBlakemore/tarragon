@@ -89,6 +89,9 @@ struct TarragonHooks {
 	// file's identity, or is about to delete the sidecars of a file that is gone
 	// (p_removed). The first is called from the scan thread.
 	static void (*scan_identity)(const String &p_path, bool p_removed);
+	// The scan met a folder. True leaves it out, as a .gdignore file in it does.
+	// Called from the scan thread.
+	static bool (*skip_folder)(const String &p_path);
 
 	// When set, the text resource saver appends to this in place of writing the
 	// path it was given. The text is the one that path would get.
@@ -200,6 +203,7 @@ struct TarragonInputs {
 		RESOURCE_LOADED,
 		RESOURCE_REFERRED, // Its content does not enter the output, only a reference to it.
 		OTHER_IMPORT,
+		FOLDER_LISTED, // By a script: the names in it.
 	};
 	static SafeNumeric<uint32_t> traces; // Imports being traced, on all threads.
 	static void (*path_noted)(Kind p_kind, const String &p_path);

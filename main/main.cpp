@@ -42,6 +42,7 @@
 #include "core/input/input.h"
 #include "core/input/input_map.h"
 #include "core/io/dir_access.h"
+#include "core/io/tarragon_exported.h"
 #include "core/io/tarragon_hooks.h"
 #include "core/io/tarragon_turn.h"
 #include "core/io/file_access_pack.h"
@@ -2059,6 +2060,12 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 		} else if (arg == "--tarragon-hidden") { // tarragon: the main window is created and never shown.
 			TarragonHooks::hidden_window = true;
+		} else if (arg == "--tarragon-as-exported") { // tarragon: the run finds the project as an exported game does.
+			if (!N || !TarragonExported::begin(N->get())) {
+				OS::get_singleton()->print("Missing or unreadable <dir> argument for --tarragon-as-exported <dir>.\n");
+				goto error;
+			}
+			N = N->next();
 		} else if (arg == "--tarragon-tree") { // tarragon: checks a commit or the git index, and ends.
 			if (!N || !TarragonHooks::load_file_view(N->get().path_join("view.txt"))) {
 				OS::get_singleton()->print("Missing or unreadable <dir> argument for --tarragon-tree <dir>.\n");
@@ -2128,6 +2135,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	OS::get_singleton()->_in_editor = editor;
 	if (globals->setup(project_path, main_pack, false, editor) == OK) {
+		if (TarragonExported::is_active()) {
+			TarragonExported::apply();
+		}
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif

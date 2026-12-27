@@ -33,6 +33,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_uid.h"
+#include "core/io/tarragon_exported.h"
 #include "core/string/print_string.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
@@ -237,6 +238,10 @@ int64_t PackedData::get_size(const String &p_path) {
 		return -1; // File not found.
 	}
 	if (E->value.offset == 0) {
+		if (TarragonExported::is_active()) {
+			Ref<FileAccess> file = try_open_path(p_path);
+			return file.is_valid() ? int64_t(file->get_length()) : -1;
+		}
 		return -1; // File was erased.
 	}
 	return E->value.size;

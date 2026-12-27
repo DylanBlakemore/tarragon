@@ -159,6 +159,13 @@ static const char *USAGE =
 		"                                            then keeps real time (--fast\n"
 		"                                            steps it as fast as it goes).\n"
 		"                      --as NAME             Who owns the run (or TARRAGON_CLIENT).\n"
+		"                      --as-exported         The run finds the project as an\n"
+		"                                            exported game does: res:// cannot be\n"
+		"                                            written, folders list the names an\n"
+		"                                            export has, and files the preset\n"
+		"                                            leaves out are not there.\n"
+		"                      --preset NAME         Of this export preset. Default: the\n"
+		"                                            first runnable one of this system.\n"
 		"  run list [--all]  The runs of this project.\n"
 		"  run status|wait|stop|restart <id> [--force]\n"
 		"  run capture <id> [name]\n"
@@ -218,6 +225,19 @@ static const char *USAGE =
 		"  test [path ...] [--case NAME] [--fresh] [--render] [--timeout S]\n"
 		"                    Run test scripts in a game process that stays up between\n"
 		"                    calls, gdUnit4 suites included. Default path: res://tests.\n"
+		"  bake [<id|path> ...] [--list] [--force] [--accept]\n"
+		"                    Run the bakes (resources of class TarragonBake) whose\n"
+		"                    inputs changed. sync names them under \"stale_bakes\".\n"
+		"                    --list runs none. --force runs those that are up to date\n"
+		"                    too, and writes over outputs that were edited. --accept\n"
+		"                    takes the outputs as they are for up to date.\n"
+		"  export [<preset>] [<file>] [options]\n"
+		"                    Build the game with an export preset, start it for a few\n"
+		"                    seconds and report the errors it logged.\n"
+		"                      --release             Default: a debug build.\n"
+		"                      --template FILE       In place of the installed one.\n"
+		"                      --seconds S           How long it runs, default 5.\n"
+		"                      --no-check            Do not start it.\n"
 		"  ui                Open the page of this project in the browser: tables and\n"
 		"                    import settings to edit, pictures, runs and problems.\n"
 		"  status            What the owner is doing. Does not start one.\n"
@@ -1418,6 +1438,9 @@ static bool is_repeatable(const std::string &p_method, const std::string &p_para
 	if (p_method == "doctor") {
 		return !find_member(p_params, "fix", raw) || raw == "false";
 	}
+	if (p_method == "bake") {
+		return find_member(p_params, "list", raw) && raw == "true";
+	}
 	if (p_method == "mv" || p_method == "cp" || p_method == "rm" || p_method == "rename" || p_method == "table.set" || p_method == "import.set") {
 		return find_member(p_params, "dry_run", raw) && raw == "true";
 	}
@@ -2274,6 +2297,51 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		return EXIT_OK;
 	}
 
+	if (command == "bake") {
+		std::string bakes;
+		for (const std::string &word : words) {
+			if (word == "--list" || word == "--force" || word == "--accept") {
+				add(word.substr(2), "true");
+			} else if (word.rfind("--", 0) == 0) {
+				return emit_error(EXIT_USAGE, "Unknown option " + word + ". Usage: tarragon bake [<id|path> ...] [--list] [--force] [--accept]");
+			} else {
+				bakes += (bakes.empty() ? "" : ",") + json_escape(looks_like_path(word) ? to_res_path(word, p_root) : word);
+			}
+		}
+		if (!bakes.empty()) {
+			add("bakes", "[" + bakes + "]");
+		}
+		r_method = "bake";
+		r_wait_seconds = 4 * 3600; // Each bake has a timeout of its own.
+		return EXIT_OK;
+	}
+
+	if (command == "export") {
+		int given = 0;
+		for (size_t i = 0; i < words.size(); i++) {
+			const std::string word = words[i];
+			if (word == "--release") {
+				add("release", "true");
+			} else if (word == "--no-check") {
+				add("seconds", "0");
+			} else if (word == "--seconds" || word == "--template") {
+				if (i + 1 >= words.size() || (word == "--seconds" && !is_number_text(words[i + 1]))) {
+					return emit_error(EXIT_USAGE, word + (word == "--seconds" ? " needs a number." : " needs a file."));
+				}
+				i++;
+				add(word.substr(2), word == "--seconds" ? words[i] : json_escape(absolute_path(words[i])));
+			} else if (word.rfind("--", 0) == 0 || given == 2) {
+				return emit_error(EXIT_USAGE, "Usage: tarragon export [<preset>] [<file>] [--release] [--template FILE] [--seconds S] [--no-check]");
+			} else {
+				add(given == 0 ? "preset" : "path", json_escape(given == 0 ? word : absolute_path(word)));
+				given++;
+			}
+		}
+		r_method = "export";
+		r_wait_seconds = 3600;
+		return EXIT_OK;
+	}
+
 	if (command == "render") {
 		const std::string what = words.empty() ? "" : words[0];
 		if (what != "anim" && what != "scene") {
@@ -2502,6 +2570,8 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 	std::string expect;
 	std::string game_args;
 	std::string checkpoints;
+	std::string export_preset;
+	bool as_exported = false;
 	bool has_game_args = false;
 	bool detach = false;
 	double timeout = 120.0;
@@ -2518,7 +2588,7 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		const bool is_integer = word == "--frames" || word == "--seed" || word == "--capture-every" || word == "--fps" || word == "--checkpoint-every" || word == "--memory" || word == "--leak-passes";
 		const bool is_number = word == "--seconds" || word == "--timeout";
 		const bool is_text = word == "--until" || word == "--start-when" || word == "--resolution" || word == "--as" || word == "--capture" || word == "--leak-marks" || word == "--input" ||
-				word == "--film" || word == "--film-while" || word == "--label" || word == "--crop" || word == "--film-size" || word == "--draw" || word == "--play" || word == "--record" || word == "--checkpoint";
+				word == "--film" || word == "--film-while" || word == "--label" || word == "--crop" || word == "--film-size" || word == "--draw" || word == "--play" || word == "--record" || word == "--checkpoint" || word == "--preset";
 		if ((is_pair || is_integer || is_number || is_text) && i + 1 >= words.size()) {
 			return emit_error(EXIT_USAGE, word + " needs a value.");
 		}
@@ -2611,6 +2681,10 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 			add("capture_end", "false");
 		} else if (word == "--show") {
 			add("show", "true");
+		} else if (word == "--as-exported") {
+			as_exported = true;
+		} else if (word == "--preset") {
+			export_preset = words[++i];
 		} else if (word == "--real-user-dir") {
 			add("real_user_dir", "true");
 		} else if (word == "--realtime" || word == "--fast") {
@@ -2630,6 +2704,12 @@ static int parse_stage4(const std::vector<std::string> &p_words, const std::stri
 		return emit_error(EXIT_USAGE, "Usage: tarragon run <scene|script|gym> [options] [-- game arguments]. Run \"tarragon --help\" for the options.");
 	}
 	add("target", json_escape(looks_like_path(target) ? to_res_path(target, p_root) : target));
+	if (!export_preset.empty() && !as_exported) {
+		return emit_error(EXIT_USAGE, "--preset goes with --as-exported.");
+	}
+	if (as_exported) {
+		add("as_exported", export_preset.empty() ? "true" : json_escape(export_preset));
+	}
 	if (!set.empty()) {
 		add("set", "{" + set + "}");
 	}
@@ -2739,7 +2819,7 @@ static int run(const std::vector<std::string> &p_args) {
 	std::string since;
 	bool staged = false;
 	std::string commit;
-	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff" || command == "table" || command == "import";
+	const bool stage4 = command == "run" || command == "gym" || command == "test" || command == "play" || command == "render" || command == "diff" || command == "table" || command == "import" || command == "bake" || command == "export";
 	std::string stage4_method;
 	std::string stage4_params;
 	bool stage4_may_start = true;

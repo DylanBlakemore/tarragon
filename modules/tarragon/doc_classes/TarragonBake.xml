@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="TarragonBake" inherits="Resource" api_type="core" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Files that are made from other files.
+	</brief_description>
+	<description>
+		Names the inputs, the script that bakes and the outputs. [code]tarragon sync[/code] lists the bakes whose inputs changed since they last ran, and [code]tarragon bake[/code] runs those. What the script reads besides [member inputs] is noted while it runs, and counts as an input from then on.
+		What the inputs were is kept beside the resource, in a file with [code].lock[/code] added to its name. Commit it together with the outputs.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="args" type="PackedStringArray" setter="set_args" getter="get_args" default="PackedStringArray()">
+			What [method OS.get_cmdline_user_args] returns in the script.
+		</member>
+		<member name="command" type="PackedStringArray" setter="set_command" getter="get_command" default="PackedStringArray()">
+			A program and its arguments, in place of [member script_path]. It starts in the project's folder. What it reads is not noted, so [member inputs] has to name all of it.
+		</member>
+		<member name="description" type="String" setter="set_description" getter="get_description" default="&quot;&quot;">
+			What the bake makes.
+		</member>
+		<member name="inputs" type="PackedStringArray" setter="set_inputs" getter="get_inputs" default="PackedStringArray()">
+			Files, folders, and patterns such as [code]res://items/*.tres[/code]. A folder stands for everything below it.
+		</member>
+		<member name="outputs" type="PackedStringArray" setter="set_outputs" getter="get_outputs" default="PackedStringArray()">
+			What the bake writes, in the same forms.
+		</member>
+		<member name="script_path" type="String" setter="set_script_path" getter="get_script_path" default="&quot;&quot;">
+			A script that extends [SceneTree], or a scene. It calls [method SceneTree.quit] when it is done, and an error it logs makes the bake fail.
+		</member>
+		<member name="timeout" type="float" setter="set_timeout" getter="get_timeout" default="600.0">
+			Seconds it may take.
+		</member>
+	</members>
+</class>

@@ -3729,6 +3729,10 @@ bool EditorFileSystem::_should_skip_directory(const String &p_path) {
 		return true;
 	}
 
+	if (TarragonHooks::skip_folder && TarragonHooks::skip_folder(p_path)) {
+		return true;
+	}
+
 	if (FileAccess::exists(p_path.path_join(".gdignore"))) {
 		// Skip if a `.gdignore` file is inside this.
 		return true;

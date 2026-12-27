@@ -206,6 +206,8 @@ void TarragonOwner::_start_serving() {
 	serving_owner = this;
 	TarragonGuard::set_unattended(role == ROLE_HEADLESS);
 	TarragonHooks::scan_identity = _hook_scan_identity;
+	_read_ignored_folders(true);
+	TarragonHooks::skip_folder = _hook_skip_folder;
 	if (role == ROLE_GUI) {
 		TarragonHooks::editor_external_changes = _hook_external_changes;
 	}
@@ -223,6 +225,12 @@ void TarragonOwner::_shutdown() {
 	serving = false;
 	set_process(false);
 
+	_stop_bakes();
+	for (const ExportCheck &check : export_checks) {
+		OS::get_singleton()->kill(check.pid);
+		server.reply_error(check.client, check.id, TarragonServer::RPC_REFUSED, "The owner is shutting down. The export was written and not checked.", TarragonServer::EXIT_UNAVAILABLE);
+	}
+	export_checks.clear();
 	_stop_all_runs();
 	remove_error_handler(&error_handler);
 	watcher.stop();
@@ -230,6 +238,7 @@ void TarragonOwner::_shutdown() {
 		serving_owner = nullptr;
 		TarragonHooks::editor_external_changes = nullptr;
 		TarragonHooks::scan_identity = nullptr;
+		TarragonHooks::skip_folder = nullptr;
 	}
 
 	for (const PendingSync &sync : pending) {
@@ -508,6 +517,7 @@ void TarragonOwner::_schedule() {
 		const uint64_t index_started = _now_msec();
 		index.refresh();
 		index_msec = _now_msec() - index_started;
+		_find_unused_imports();
 		TarragonCrash::set_phase("serving");
 		_release_skips();
 	}
@@ -596,6 +606,7 @@ void TarragonOwner::_start_scan() {
 	scan_fresh.clear();
 	scan_missing.clear();
 	scan_wait_left = 200;
+	_refresh_ignored_folders();
 	watcher.record(true); // Before the look at the files below, so that nothing falls between.
 	_adopt_sidecars();
 
@@ -709,6 +720,7 @@ void TarragonOwner::_finish_scan() {
 	_after_scan_shaders();
 	_after_scan_stage4();
 	_after_scan_recovery();
+	_find_unused_imports();
 	inflight_paths.clear();
 
 	for (const String &path : lost_paths) {
@@ -1413,6 +1425,7 @@ Dictionary TarragonOwner::_build_sync_result(const PendingSync &p_sync) {
 	Array settings;
 	Array moved;
 	Array crashes;
+	Array unused_imports;
 
 	for (const JournalEntry &entry : journal) {
 		if (entry.seq <= since) {
@@ -1455,6 +1468,10 @@ Dictionary TarragonOwner::_build_sync_result(const PendingSync &p_sync) {
 				item["path"] = entry.path;
 			}
 			crashes.push_back(item);
+		} else if (entry.kind == "unused_imports") {
+			Dictionary item = JSON::parse_string(entry.detail);
+			item["files"] = int64_t(item["files"]);
+			unused_imports.push_back(item);
 		} else if (entry.kind == "dialog") {
 			Dictionary item;
 			item["title"] = entry.path;
@@ -1629,6 +1646,10 @@ Dictionary TarragonOwner::_build_sync_result(const PendingSync &p_sync) {
 	if (!crashes.is_empty()) {
 		result["crashes"] = crashes;
 	}
+	if (!unused_imports.is_empty()) {
+		result["unused_imports"] = unused_imports;
+	}
+	_append_bakes(result);
 	_append_restarts(result);
 	if (p_sync.watcher_timed_out) {
 		result["note"] = "The file watcher did not confirm delivery within 2 s, so a full timestamp scan ran instead.";
@@ -1898,7 +1919,7 @@ void TarragonOwner::_handle(const TarragonServer::Request &p_request) {
 	} else if (method == "check") {
 		// A check of a commit reads what is known about the files on disk.
 		_request_sync(p_request, !p_request.params.has("staged") && !p_request.params.has("commit"));
-	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs" || method == "table" || method == "table.set" || method == "import" || method == "import.set") {
+	} else if (method == "fmt" || method == "refs" || method == "mv" || method == "cp" || method == "rm" || method == "rename" || method == "doctor" || method == "run" || method == "test" || method == "render.anim" || method == "render.scene" || method == "gym.list" || method == "play.verbs" || method == "table" || method == "table.set" || method == "import" || method == "import.set" || method == "bake" || method == "export") {
 		_request_sync(p_request, false);
 	} else if (method == "ui") {
 		_ui_command(p_request);
@@ -1972,7 +1993,7 @@ void TarragonOwner::_handle(const TarragonServer::Request &p_request) {
 		}
 		server.reply(p_request.client, p_request.id, result);
 	} else {
-		server.reply_error(p_request.client, p_request.id, TarragonServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, run.leaks, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, cache, stop.", method), TarragonServer::EXIT_USAGE);
+		server.reply_error(p_request.client, p_request.id, TarragonServer::RPC_METHOD_NOT_FOUND, vformat("Unknown method \"%s\". Methods: status, sync, check, fmt, refs, mv, cp, rm, rename, doctor, run, run.list, run.status, run.wait, run.stop, run.capture, run.eval, run.input, run.restart, run.leaks, gym.list, test, table, table.set, import, import.set, resource.read, fs.stat, class.info, project.get, project.set, export.get, export.set, bake, export, cache, stop.", method), TarragonServer::EXIT_USAGE);
 	}
 }
 
@@ -2012,6 +2033,8 @@ void TarragonOwner::_notification(int p_what) {
 					_follow_disk();
 				}
 				_process_runs();
+				_process_bakes();
+				_process_export_checks();
 				_process_tree_checks();
 				_process_recovery();
 				if (!restart_expected) {

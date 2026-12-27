@@ -6,6 +6,7 @@
 
 #include "tarragon_run_driver.h"
 
+#include "tarragon_input_trace.h"
 #include "tarragon_preview.h"
 
 #include "core/config/engine.h"
@@ -187,9 +188,14 @@ void TarragonRunDriver::game_stage(int p_stage) {
 		// A process that ends without this file has done nothing yet, and its owner
 		// may start it again. Until then it keeps its place in the start queue.
 		FileAccess::open(singleton->dir.path_join("began"), FileAccess::WRITE);
+		if (singleton->spec.get("trace", false)) {
+			TarragonInputTrace::start();
+		}
 	} else if (p_stage == TARRAGON_STAGE_MAIN_LOOP) {
+		TarragonInputTrace::pause(true);
 		singleton->_stage_main_loop();
 	} else if (p_stage == TARRAGON_STAGE_STARTED) {
+		TarragonInputTrace::pause(false);
 		singleton->_stage_started();
 	}
 }
@@ -910,6 +916,9 @@ Dictionary TarragonRunDriver::_build_result() const {
 	result["report"] = final_report;
 	result["expect"] = final_expect;
 	result["failed"] = _failed();
+	if (spec.get("trace", false)) {
+		result["trace"] = TarragonInputTrace::take(target);
+	}
 	if (!film_entries.is_empty()) {
 		result["films"] = film_entries;
 	}

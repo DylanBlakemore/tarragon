@@ -34,6 +34,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/tarragon_exported.h"
 #include "core/os/midi_driver.h"
 #include "core/version_generated.gen.h"
 
@@ -474,6 +475,11 @@ bool OS::has_feature(const String &p_feature) {
 
 	if (p_feature == "movie") {
 		return _writing_movie;
+	}
+
+	bool as_exported = false;
+	if (TarragonExported::is_active() && TarragonExported::decides_feature(p_feature, as_exported)) {
+		return as_exported;
 	}
 
 #ifdef DEBUG_ENABLED

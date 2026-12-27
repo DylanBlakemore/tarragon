@@ -317,6 +317,11 @@ public:
 
 	static Vector<String> get_forced_export_files(const Ref<EditorExportPreset> &p_preset);
 
+	// Used in place of the installed export templates, when set.
+	static String tarragon_template;
+	// The files of the project that an export with this preset holds, by the names they have in the project.
+	void tarragon_find_files(const Ref<EditorExportPreset> &p_preset, HashSet<String> &paths);
+
 	virtual bool fill_log_messages(RichTextLabel *p_log, Error p_err);
 
 	virtual void get_export_options(List<ExportOption> *r_options) const = 0;

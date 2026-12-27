@@ -725,16 +725,26 @@ bool DirAccessPack::dir_exists(String p_dir) {
 	return _find_dir(p_dir) != nullptr;
 }
 
-Error DirAccessPack::make_dir(String p_dir) {
+static Error _refuse_change(const String &p_path, const char *p_what) {
+	if (TarragonExported::is_active()) {
+		TarragonExported::refuse_write(p_path, p_what);
+	}
 	return ERR_UNAVAILABLE;
+}
+
+Error DirAccessPack::make_dir(String p_dir) {
+	if (dir_exists(p_dir)) {
+		return ERR_UNAVAILABLE; // Nothing is lost.
+	}
+	return _refuse_change(p_dir, "Cannot make the folder");
 }
 
 Error DirAccessPack::rename(String p_from, String p_to) {
-	return ERR_UNAVAILABLE;
+	return _refuse_change(p_from, "Cannot rename");
 }
 
 Error DirAccessPack::remove(String p_name) {
-	return ERR_UNAVAILABLE;
+	return _refuse_change(p_name, "Cannot delete");
 }
 
 uint64_t DirAccessPack::get_space_left() {

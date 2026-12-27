@@ -336,6 +336,10 @@ void TarragonOwner::_register_tools() {
 		properties["expect"] = _property("object", "Checks made when the run ends: a name for each, with an expression that must be true. The ones that are not come back under \"failed\", and \"ok\" is false.");
 		properties["resolution"] = _property("string", "Window size as \"WIDTHxHEIGHT\". The project's own size when omitted.");
 		properties["args"] = _string_list("Arguments for the game, as it reads them with OS.get_cmdline_user_args().");
+		Dictionary as_exported;
+		as_exported["type"] = Array({ "boolean", "string" });
+		as_exported["description"] = "true, or the name of an export preset: the run finds the project as an exported game does. res:// cannot be written, folders list the names an export has (x.tres.remap, x.png.import), files the preset leaves out are missing, and OS.has_feature(\"editor\") is false. true takes the first runnable preset of this system. Use it for code that lists folders, saves files or checks features. Third-party export plugins are not consulted; tarragon_export builds the game itself.";
+		properties["as_exported"] = as_exported;
 		properties["show"] = _property("boolean", "Show the window and run in real time. Default false: the window is never shown, takes no focus, and the game runs as fast as it can at a fixed step.");
 		properties["real_user_dir"] = _property("boolean", "Let the run read and write the project's real user:// folder. Default false: each run gets an empty user:// of its own, so it cannot touch saved games.");
 		properties["memory_mb"] = _property("integer", "Memory in MB to reserve for this run in place of the most its target used before (peak_memory_mb in the result). A run starts once that much is free and not expected by other runs.");
@@ -711,6 +715,46 @@ void TarragonOwner::_register_tools() {
 		server.add_tool(tool);
 	}
 	_register_page();
+
+	{
+		Dictionary properties;
+		properties["bakes"] = _string_list("Bakes by id (the file name without the extension) or path. All of them when omitted.");
+		properties["list"] = _property("boolean", "Run none, and return each bake with whether it is stale and why.");
+		properties["force"] = _property("boolean", "Run them although they are up to date, and write over outputs that something else edited.");
+		properties["accept"] = _property("boolean", "Run none, and take the outputs as they are now for up to date.");
+
+		TarragonServer::Tool tool;
+		tool.name = "tarragon_bake";
+		tool.title = "Run the bakes whose inputs changed";
+		tool.description = "Sync, then bring files that are made from other files up to date. A bake is a resource file of class TarragonBake that names inputs, outputs and the script or program that makes them. "
+						   "Stale ones run one after another, those whose outputs others need first, and what they write is imported before the next starts. "
+						   "tarragon_sync lists stale bakes under \"stale_bakes\" and runs none. Files a script read without naming them count as inputs from then on and come back under \"unnamed_inputs\". "
+						   "Returns \"baked\", \"failed\" with the cause, and \"up_to_date\". Commit the .lock file beside each bake with its outputs.";
+		tool.input_schema = _schema(properties);
+		tool.method = "bake";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
+
+	{
+		Dictionary properties;
+		properties["preset"] = _property("string", "Name of the export preset. Default: the first runnable one of this system.");
+		properties["path"] = _property("string", "The file to write. Default: the preset's own path, or a folder under .godot/tarragon/exports.");
+		properties["release"] = _property("boolean", "A release build. Default false.");
+		properties["template"] = _property("string", "An export template to use in place of the installed one.");
+		properties["seconds"] = _property("number", "How long the built game runs, at 60 frames a second, to see that it opens. Default 5. 0 does not start it.");
+
+		TarragonServer::Tool tool;
+		tool.name = "tarragon_export";
+		tool.title = "Export the game and see whether it opens";
+		tool.description = "Sync, then build the game with an export preset and start it for a few seconds without a visible window and with an empty user:// folder. "
+						   "Returns the path, the exporter's messages, \"opened\", and the errors the game logged. Needs an export template of this engine version. "
+						   "To test many scenes or scripts against what an export holds, tarragon_run with as_exported is faster and needs no template.";
+		tool.input_schema = _schema(properties);
+		tool.method = "export";
+		tool.idempotent = false;
+		server.add_tool(tool);
+	}
 
 	{
 		TarragonServer::Tool tool;

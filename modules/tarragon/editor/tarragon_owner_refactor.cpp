@@ -421,6 +421,10 @@ void TarragonOwner::_move_sidecars(const String &p_from, const String &p_to) {
 
 void TarragonOwner::_hook_scan_identity(const String &p_path, bool p_removed) {
 	TarragonOwner *owner = serving_owner;
+	if (owner && !p_removed) {
+		MutexLock lock(owner->ignored_mutex);
+		owner->new_files.insert(p_path);
+	}
 	if (owner && owner->serving && owner->scan_in_flight && owner->index.is_built() && owner->watcher.is_running()) {
 		owner->_adopt_during_scan(p_path, p_removed);
 	}
@@ -676,6 +680,10 @@ Dictionary TarragonOwner::_run_operation(PendingSync &r_sync) {
 		result = _op_import(r_sync.op_params);
 	} else if (r_sync.op == "import.set") {
 		result = _op_import_set(r_sync.op_params, wrote);
+	} else if (r_sync.op == "bake") {
+		result = _op_bake(r_sync);
+	} else if (r_sync.op == "export") {
+		result = _op_export(r_sync);
 	} else if (r_sync.op == "gym.list") {
 		result = _op_gym_list();
 	} else if (r_sync.op == "play.verbs") {

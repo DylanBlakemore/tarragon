@@ -6,6 +6,7 @@
 
 #include "register_types.h"
 
+#include "runtime/tarragon_bake.h"
 #include "runtime/tarragon_gym.h"
 #include "runtime/tarragon_leaks.h"
 #include "runtime/tarragon_play.h"
@@ -26,6 +27,7 @@
 
 void initialize_tarragon_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		GDREGISTER_CLASS(TarragonBake);
 		GDREGISTER_CLASS(TarragonGym);
 		GDREGISTER_CLASS(TarragonPlay);
 		GDREGISTER_CLASS(TarragonPlayDriver);

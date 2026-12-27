@@ -34,6 +34,7 @@
 #include "core/config/project_settings.h"
 #include "core/extension/gdextension.h"
 #include "core/io/dir_access.h"
+#include "core/io/tarragon_exported.h"
 #include "core/os/os.h"
 #include "core/version.h"
 
@@ -187,12 +188,12 @@ String GDExtensionLibraryLoader::find_extension_library(const String &p_path, Re
 Error GDExtensionLibraryLoader::open_library(const String &p_path) {
 	RETURN_IF_ERROR(parse_gdextension_file(p_path));
 
-	String abs_path = ProjectSettings::get_singleton()->globalize_path(library_path);
+	String abs_path = TarragonExported::library_path(library_path, ProjectSettings::get_singleton()->globalize_path(library_path));
 
 	Vector<String> abs_dependencies_paths;
 	if (!library_dependencies.is_empty()) {
 		for (const SharedObject &dependency : library_dependencies) {
-			abs_dependencies_paths.push_back(ProjectSettings::get_singleton()->globalize_path(dependency.path));
+			abs_dependencies_paths.push_back(TarragonExported::library_path(dependency.path, ProjectSettings::get_singleton()->globalize_path(dependency.path)));
 		}
 	}
 

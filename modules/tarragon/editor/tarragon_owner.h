@@ -17,12 +17,15 @@
 #include "tarragon_table.h"
 #include "tarragon_watcher.h"
 
+#include "../runtime/tarragon_bake.h"
+
 #include "core/error/error_macros.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
 #include "editor/plugins/editor_plugin.h"
 
 class ConfirmationDialog;
+class EditorExportPreset;
 class EditorFileSystemDirectory;
 class TarragonRows;
 class TarragonTablesDock;
@@ -612,6 +615,91 @@ class TarragonOwner : public EditorPlugin {
 	bool _start_tree_process(TreeCheck &r_check, const String &p_dir, const Dictionary &p_spec);
 	bool _start_base_check(TreeCheck &r_check);
 	void _finish_tree_check(TreeCheck &r_check);
+
+	/* Stage 12: bakes, exports and ignored folders (tarragon_owner_bake.cpp,
+	   tarragon_owner_export.cpp, tarragon_owner_ignored.cpp) */
+
+	// A checksum that holds as long as the file keeps its date and size.
+	struct BakeHash {
+		uint64_t modified = 0;
+		int64_t size = 0;
+		String hash;
+	};
+	// What a bake is and what has changed since it last ran.
+	struct BakeState {
+		String id;
+		String path;
+		Ref<TarragonBake> bake;
+		String error; // It cannot be run.
+		HashMap<String, String> inputs; // With their checksums.
+		HashSet<String> found; // Inputs that it does not name.
+		HashSet<String> outputs; // The ones that exist, and the ones it wrote last time.
+		PackedStringArray reasons; // Why it is stale.
+		PackedStringArray edited; // Outputs that something else changed.
+	};
+	struct BakeProgram;
+	// One "bake" request. It goes back through a sync after each bake.
+	struct BakeJob {
+		uint64_t client = 0;
+		Variant id;
+		bool mcp = false;
+		Dictionary params;
+		BakeState current;
+		String run; // What bakes: a run, or a program.
+		BakeProgram *program = nullptr;
+		HashSet<String> done;
+		Array baked;
+		Array failed;
+		uint64_t started_msec = 0;
+	};
+	HashMap<String, BakeHash> bake_hashes;
+	HashMap<int64_t, BakeJob> bake_jobs;
+	int64_t next_bake_job = 1;
+	String _bake_hash(const String &p_path);
+	void _expand_bake_paths(const PackedStringArray &p_given, HashSet<String> &r_paths, PackedStringArray &r_missing) const;
+	void _find_bakes(EditorFileSystemDirectory *p_dir, Vector<String> &r_paths) const;
+	BakeState _bake_state(const String &p_path);
+	Dictionary _bake_entry(const BakeState &p_state) const;
+	void _append_bakes(Dictionary &r_result);
+	bool _write_bake_lock(const BakeState &p_state, const HashMap<String, String> &p_inputs, const PackedStringArray &p_found, const PackedStringArray &p_folders, const HashSet<String> &p_outputs);
+	bool _bake_needs(const BakeState &p_state, const BakeState &p_other) const;
+	bool _start_bake(BakeJob &r_job, const BakeState &p_state, String &r_error);
+	bool _start_bake_program(BakeJob &r_job, const Ref<TarragonBake> &p_bake);
+	bool _program_ended(BakeProgram *p_program, Dictionary &r_result);
+	void _bake_ended(BakeJob &r_job, const Dictionary &p_result);
+	Dictionary _op_bake(PendingSync &r_sync);
+	void _process_bakes();
+	void _stop_bakes();
+
+	// An exported game that was started to see whether it opens.
+	struct ExportCheck {
+		uint64_t client = 0;
+		Variant id;
+		Dictionary answer;
+		String dir;
+		String log;
+		int64_t pid = 0;
+		bool hidden = false; // It draws, in a window that is not shown.
+		double seconds = 5.0;
+		uint64_t started_msec = 0;
+	};
+	Vector<ExportCheck> export_checks;
+	int64_t next_export_check = 1;
+	Ref<EditorExportPreset> _export_preset(const String &p_name, String &r_error) const;
+	bool _list_exported_files(const String &p_dir, const String &p_preset, const Vector<String> &p_needed, Dictionary &r_info, String &r_error);
+	Dictionary _op_export(PendingSync &r_sync);
+	bool _start_exported(ExportCheck &r_check, const String &p_path);
+	void _process_export_checks();
+
+	bool skip_ignored = false; // git config tarragon.skipIgnored
+	Mutex ignored_mutex; // For the two below. The scan thread uses them.
+	HashSet<String> ignored_folders;
+	HashSet<String> new_files; // Met by the scan for the first time.
+	bool had_file_cache = false; // The project was opened before.
+	static bool _hook_skip_folder(const String &p_path);
+	void _read_ignored_folders(bool p_first);
+	void _refresh_ignored_folders();
+	void _find_unused_imports();
 
 	bool _acquire_or_take_over();
 	void _refuse(const Dictionary &p_endpoint);

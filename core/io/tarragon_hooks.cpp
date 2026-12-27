@@ -22,6 +22,7 @@ bool (*TarragonHooks::editor_message)(const String &, const String &) = nullptr;
 void (*TarragonHooks::overwrite_allowed)(const String &) = nullptr;
 void (*TarragonHooks::scene_instantiating)(const String &) = nullptr;
 void (*TarragonHooks::scan_identity)(const String &, bool) = nullptr;
+bool (*TarragonHooks::skip_folder)(const String &) = nullptr;
 bool (*TarragonHooks::file_work)(const String &, const char *, bool) = nullptr;
 void (*TarragonHooks::crashed)(uint32_t) = nullptr;
 bool TarragonHooks::unattended = false;

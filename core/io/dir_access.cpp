@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/os/time.h"
@@ -248,6 +249,7 @@ Ref<DirAccess> DirAccess::open(const String &p_path, Error *r_error) {
 }
 
 Ref<DirAccess> DirAccess::_open(const String &p_path) {
+	TarragonInputs::note(TarragonInputs::FOLDER_LISTED, p_path);
 	Error err = OK;
 	Ref<DirAccess> da = open(p_path, &err);
 	last_dir_open_error = err;
@@ -570,6 +572,7 @@ PackedStringArray DirAccess::get_files() {
 }
 
 PackedStringArray DirAccess::get_files_at(const String &p_path) {
+	TarragonInputs::note(TarragonInputs::FOLDER_LISTED, p_path);
 	Ref<DirAccess> da = DirAccess::open(p_path);
 	ERR_FAIL_COND_V_MSG(da.is_null(), PackedStringArray(), vformat("Couldn't open directory at path \"%s\".", p_path));
 	return da->get_files();
@@ -580,6 +583,7 @@ PackedStringArray DirAccess::get_directories() {
 }
 
 PackedStringArray DirAccess::get_directories_at(const String &p_path) {
+	TarragonInputs::note(TarragonInputs::FOLDER_LISTED, p_path);
 	Ref<DirAccess> da = DirAccess::open(p_path);
 	ERR_FAIL_COND_V_MSG(da.is_null(), PackedStringArray(), vformat("Couldn't open directory at path \"%s\".", p_path));
 	return da->get_directories();

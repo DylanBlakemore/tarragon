@@ -214,6 +214,8 @@ public:
 	Variant get_setting_with_override_and_custom_features(const StringName &p_name, const Vector<String> &p_features) const;
 
 	bool is_using_datapack() const;
+	// The files of the project come from PackedData, and there is no project folder.
+	void tarragon_use_pack();
 	bool is_project_loaded() const;
 
 	bool has_custom_feature(const String &p_feature) const;

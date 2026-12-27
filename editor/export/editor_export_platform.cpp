@@ -598,7 +598,12 @@ String EditorExportPlatform::get_official_debugsymbols_file_name(const String &p
 	return vformat("Godot_v%s-%s_debugsymbols_%s%s", GODOT_VERSION_NUMBER, GODOT_VERSION_STATUS, p_template_file_name, ".zip");
 }
 
+String EditorExportPlatform::tarragon_template;
+
 String EditorExportPlatform::find_export_template(const String &p_template_file_name, String *r_err) const {
+	if (!tarragon_template.is_empty()) {
+		return tarragon_template;
+	}
 	String current_version = GODOT_VERSION_FULL_CONFIG;
 	String template_path = EditorPaths::get_singleton()->get_export_templates_dir().path_join(current_version).path_join(p_template_file_name);
 
@@ -1302,11 +1307,7 @@ Error EditorExportPlatform::_export_project_files(const Ref<EditorExportPreset> 
 	return export_project_files(p_preset, p_debug, _script_save_file, nullptr, &data, _script_add_shared_object);
 }
 
-Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &p_preset, bool p_debug, SaveFileFunction p_save_func, RemoveFileFunction p_remove_func, void *p_udata, SaveSharedObjectFunction p_so_func) {
-	//figure out paths of files that will be exported
-	HashSet<String> paths;
-	Vector<String> path_remaps;
-
+void EditorExportPlatform::tarragon_find_files(const Ref<EditorExportPreset> &p_preset, HashSet<String> &paths) {
 	if (p_preset->get_export_filter() == EditorExportPreset::EXPORT_ALL_RESOURCES) {
 		//find stuff
 		_export_find_resources(EditorFileSystem::get_singleton()->get_filesystem(), paths);
@@ -1358,6 +1359,13 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 
 	// Ignore import files, since these are automatically added to the jar later with the resources
 	_edit_filter_list(paths, String("*.import"), true);
+}
+
+Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &p_preset, bool p_debug, SaveFileFunction p_save_func, RemoveFileFunction p_remove_func, void *p_udata, SaveSharedObjectFunction p_so_func) {
+	//figure out paths of files that will be exported
+	HashSet<String> paths;
+	tarragon_find_files(p_preset, paths);
+	Vector<String> path_remaps;
 
 	EditorExportSaveProxy save_proxy(p_save_func, p_remove_func != nullptr);
 
