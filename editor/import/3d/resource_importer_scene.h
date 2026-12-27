@@ -237,8 +237,8 @@ public:
 	static const String material_extension[3];
 
 	static void add_post_importer_plugin(const Ref<EditorScenePostImportPlugin> &p_plugin, bool p_first_priority = false);
-	static bool is_custom_code(const Object *p_object); // neo.
-	static bool has_custom_code(); // neo.
+	static bool is_custom_code(const Object *p_object); // tarragon.
+	static bool has_custom_code(); // tarragon.
 	static void remove_post_importer_plugin(const Ref<EditorScenePostImportPlugin> &p_plugin);
 
 	const Vector<Ref<EditorSceneFormatImporter>> &get_scene_importers() const { return scene_importers; }

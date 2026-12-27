@@ -218,7 +218,7 @@ Error FileAccessWindows::open_internal(const String &p_path, int p_mode_flags) {
 
 #ifdef TOOLS_ENABLED
 	if (p_mode_flags == READ) {
-		// neo: a file that the editor reads can be written, replaced and deleted by
+		// tarragon: a file that the editor reads can be written, replaced and deleted by
 		// others meanwhile. _wfsopen() cannot ask for the last two, and the mode
 		// below makes every program that writes the file fail for that moment.
 		f = nullptr;

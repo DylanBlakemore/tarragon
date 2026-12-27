@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="TarragonPlay" inherits="RefCounted" api_type="core" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Drives a game from a script: waits, input, clicks, films and checks.
+	</brief_description>
+	<description>
+		A play script ([code]tarragon run scene.tscn --play drive.gd[/code]) has a method [code]play(play: TarragonPlay)[/code], and a test case with one argument is given a [TarragonPlay] too. Times are physics ticks, so the same script gives the same run on a slow machine and a fast one.
+		[codeblock]
+		extends RefCounted
+		
+		func play(play: TarragonPlay) -&gt; void:
+			await play.click("Start")
+			await play.until(func(): return play.scene.has_node("Player"))
+			var film := play.film("jump", {"every": 2, "to": 40})
+			play.tap("jump")
+			await play.ticks(40)
+			play.check("landed", play.scene.get_node("Player").is_on_floor())
+		[/codeblock]
+		Checks, notes, films and shots come back in the result of the run or the test. Works only in a process that [code]tarragon run[/code] or [code]tarragon test[/code] started. Stock Godot does not have this class, so keep scripts that name it among tests and experiments.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="check">
+			<return type="bool" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="passed" type="bool" />
+			<param index="2" name="detail" type="String" default="&quot;&quot;" />
+			<description>
+				Records whether something holds. A failed check fails the test case or the run. Returns [param passed].
+			</description>
+		</method>
+		<method name="click">
+			<return type="Signal" />
+			<param index="0" name="target" type="Variant" />
+			<param index="1" name="ticks" type="int" default="300" />
+			<description>
+				Clicks a control once it can be clicked: visible, enabled, inside the window, standing still and not covered. [param target] is the control, the text of a button, [code]"%Name"[/code] for a node of that name, or a path below the scene's root. Gives [code]true[/code], or records a failed check that names what was in the way after [param ticks] and gives [code]false[/code]. Use with [code]await[/code].
+			</description>
+		</method>
+		<method name="expect">
+			<return type="Signal" />
+			<param index="0" name="condition" type="Callable" />
+			<param index="1" name="ticks" type="int" default="300" />
+			<param index="2" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Like [method until], and records a check called [param name] that fails when the condition does not come true in time. Use with [code]await[/code].
+			</description>
+		</method>
+		<method name="film">
+			<return type="TarragonFilm" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="options" type="Dictionary" default="{}" />
+			<description>
+				Films from now on: every n-th tick, scaled down, as a contact sheet with the tick on each frame. [param options] may hold [code]every[/code] (default 4), [code]from[/code] and [code]to[/code] (ticks from now), [code]while[/code] (an expression), [code]label[/code] (a [Callable] or an expression), [code]crop[/code] (a node or a path), [code]size[/code] (a width or a size), [code]columns[/code], [code]sheet[/code] and [code]video[/code]. Ends with [method TarragonFilm.stop], at [code]to[/code], or with the run.
+			</description>
+		</method>
+		<method name="hold">
+			<return type="void" />
+			<param index="0" name="action" type="StringName" />
+			<param index="1" name="ticks" type="int" default="0" />
+			<param index="2" name="strength" type="float" default="1.0" />
+			<description>
+				Presses an input action from the next tick on. With [param ticks] above 0 it is released after that many, otherwise by [method release].
+			</description>
+		</method>
+		<method name="key">
+			<return type="void" />
+			<param index="0" name="key" type="String" />
+			<param index="1" name="ticks" type="int" default="1" />
+			<description>
+				Presses a key by name, such as [code]"Space"[/code], and releases it after [param ticks].
+			</description>
+		</method>
+		<method name="mouse_button">
+			<return type="void" />
+			<param index="0" name="button" type="int" />
+			<param index="1" name="position" type="Vector2" />
+			<param index="2" name="ticks" type="int" default="1" />
+			<description>
+				Presses a mouse button at a position in pixels of the window and releases it after [param ticks]. Use [method click] for controls.
+			</description>
+		</method>
+		<method name="mouse_move">
+			<return type="void" />
+			<param index="0" name="position" type="Vector2" />
+			<description>
+				Moves the mouse to a position in pixels of the window.
+			</description>
+		</method>
+		<method name="note">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="value" type="Variant" />
+			<description>
+				Puts a value into the result under [param name].
+			</description>
+		</method>
+		<method name="release">
+			<return type="void" />
+			<param index="0" name="action" type="StringName" />
+			<description>
+				Releases an input action on the next tick.
+			</description>
+		</method>
+		<method name="seconds">
+			<return type="Signal" />
+			<param index="0" name="seconds" type="float" />
+			<description>
+				Waits for this much game time, counted in physics ticks. Use with [code]await[/code].
+			</description>
+		</method>
+		<method name="send">
+			<return type="void" />
+			<param index="0" name="event" type="Dictionary" />
+			<description>
+				Sends one event in the form that [code]tarragon run --input[/code] takes, on the next tick.
+			</description>
+		</method>
+		<method name="shot">
+			<return type="Signal" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Saves a PNG of the next picture and gives its path. Use with [code]await[/code].
+			</description>
+		</method>
+		<method name="stick">
+			<return type="void" />
+			<param index="0" name="actions" type="Variant" />
+			<param index="1" name="direction" type="Vector2" />
+			<param index="2" name="ticks" type="int" default="0" />
+			<description>
+				Holds four actions as an analog stick at [param direction], where x is right and y is down. [param actions] is a prefix such as [code]"move"[/code] for [code]move_left[/code], [code]move_right[/code], [code]move_up[/code] and [code]move_down[/code], or an array of four names in that order. [constant Vector2.ZERO] lets go.
+			</description>
+		</method>
+		<method name="tap">
+			<return type="void" />
+			<param index="0" name="action" type="StringName" />
+			<param index="1" name="ticks" type="int" default="1" />
+			<description>
+				Presses an input action on the next tick and releases it after [param ticks].
+			</description>
+		</method>
+		<method name="ticks">
+			<return type="Signal" />
+			<param index="0" name="count" type="int" />
+			<description>
+				Waits for [param count] physics ticks. Use with [code]await[/code].
+			</description>
+		</method>
+		<method name="type_text">
+			<return type="void" />
+			<param index="0" name="text" type="String" />
+			<description>
+				Types text, one key after another, on the next tick.
+			</description>
+		</method>
+		<method name="until">
+			<return type="Signal" />
+			<param index="0" name="condition" type="Callable" />
+			<param index="1" name="ticks" type="int" default="600" />
+			<description>
+				Waits until [param condition] returns [code]true[/code] and gives [code]true[/code], or gives [code]false[/code] after [param ticks]. Use with [code]await[/code]. See [method expect] for one that fails.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="camera" type="TarragonPlayCamera" setter="" getter="get_camera">
+			A camera for films, beside the game's own.
+		</member>
+		<member name="game" type="Node" setter="" getter="get_game">
+			The project's [TarragonPlayDriver], whose public methods are the game's verbs.
+		</member>
+		<member name="scene" type="Node" setter="" getter="get_scene">
+			The root of the scene that runs.
+		</member>
+		<member name="tick" type="int" setter="" getter="get_tick">
+			Physics ticks since the run began.
+		</member>
+		<member name="tree" type="Object" setter="" getter="get_tree">
+			The [SceneTree].
+		</member>
+	</members>
+</class>

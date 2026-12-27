@@ -1,0 +1,8 @@
+; Fixture project for the tarragon acceptance checks (modules/tarragon/tests/acceptance.py).
+
+config_version=5
+
+[application]
+
+config/name="tarragon fixture"
+config/features=PackedStringArray("4.7")

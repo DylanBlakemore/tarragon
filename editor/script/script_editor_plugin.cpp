@@ -34,9 +34,9 @@
 #include "core/io/config_file.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/editor_language.h"
@@ -1439,8 +1439,8 @@ void DocumentEditorContainer::_resave_scripts(const String &p_str) {
 			_save_text_file(text_file, text_file->get_path());
 			break;
 		} else {
-			if (NeoHooks::overwrite_allowed) {
-				NeoHooks::overwrite_allowed(scr->get_path());
+			if (TarragonHooks::overwrite_allowed) {
+				TarragonHooks::overwrite_allowed(scr->get_path());
 			}
 			EditorNode::get_singleton()->save_resource(scr);
 		}

@@ -10,7 +10,7 @@ Tarragon is not affiliated with or endorsed by the Godot Foundation. This is an 
 
 Each project has one engine process, called its owner. The owner watches the project's files, imports what changed and answers questions about the project. It starts by itself, with no window, the first time something needs it. If the editor window is open, that is the owner.
 
-Everything else is a client of the owner: the `neo` command, and any number of MCP connections. Files on disk are the source of truth, so an agent edits scripts and scenes with its own tools and then runs `neo sync`.
+Everything else is a client of the owner: the `tarragon` command, and any number of MCP connections. Files on disk are the source of truth, so an agent edits scripts and scenes with its own tools and then runs `tarragon sync`.
 
 Existing Godot 4.8 projects open without a conversion step. A sync never rewrites a source file, and the project still opens in the official Godot.
 
@@ -18,20 +18,20 @@ Existing Godot 4.8 projects open without a conversion step. A sync never rewrite
 
 | Command | What it does |
 |---|---|
-| `neo sync` | Imports what changed, registers classes, and reports script, shader and scene errors with file and line |
-| `neo check` | Checks the whole project, or with `--staged` what is about to be committed |
-| `neo refs`, `mv`, `cp`, `rm`, `rename` | Finds and moves files, classes, members and nodes, and rewrites every reference |
-| `neo doctor` | Finds broken references and UIDs, and repairs those with one right answer |
-| `neo fmt` | Writes scenes and resources in the form the editor would save |
-| `neo run` | Plays a scene in a hidden window, with scripted input, captures, contact sheets and video. `--leaks` names the objects that stay after the scene is freed, and what keeps them |
-| `neo test` | Runs test scripts and gdUnit4 suites in a process that stays up between calls |
-| `neo render` | Draws animations, effects, models and scenes as pictures |
-| `neo table`, `import` | Lists and edits resources and import settings in bulk |
-| `neo ui` | Opens a page with tables, pictures, runs and problems |
+| `tarragon sync` | Imports what changed, registers classes, and reports script, shader and scene errors with file and line |
+| `tarragon check` | Checks the whole project, or with `--staged` what is about to be committed |
+| `tarragon refs`, `mv`, `cp`, `rm`, `rename` | Finds and moves files, classes, members and nodes, and rewrites every reference |
+| `tarragon doctor` | Finds broken references and UIDs, and repairs those with one right answer |
+| `tarragon fmt` | Writes scenes and resources in the form the editor would save |
+| `tarragon run` | Plays a scene in a hidden window, with scripted input, captures, contact sheets and video. `--leaks` names the objects that stay after the scene is freed, and what keeps them |
+| `tarragon test` | Runs test scripts and gdUnit4 suites in a process that stays up between calls |
+| `tarragon render` | Draws animations, effects, models and scenes as pictures |
+| `tarragon table`, `import` | Lists and edits resources and import settings in bulk |
+| `tarragon ui` | Opens a page with tables, pictures, runs and problems |
 
 Imports are kept in a store that all projects of a user share, so a second checkout or a git worktree does not import everything again.
 
-Run `neo --help` for all commands and options. Every command prints one JSON document. The exit code is 0 for success, 1 for errors in the project, 2 for wrong usage, 3 when no owner could be reached and 4 for a timeout.
+Run `tarragon --help` for all commands and options. Every command prints one JSON document. The exit code is 0 for success, 1 for errors in the project, 2 for wrong usage, 3 when no owner could be reached and 4 for a timeout.
 
 ## Building
 
@@ -43,31 +43,31 @@ cd tarragon
 scons platform=windows use_mingw=yes target=editor arch=x86_64 d3d12=no debug_symbols=no
 ```
 
-This makes the editor, `bin/godot.windows.editor.x86_64.exe`, and the client, `bin/neo.exe`. Keep them in the same folder and add it to your `PATH`. Godot's [building guide](https://docs.godotengine.org/en/latest/engine_details/development/compiling/index.html) covers the tools in more detail.
+This makes the editor, `bin/godot.windows.editor.x86_64.exe`, and the client, `bin/tarragon.exe`. Keep them in the same folder and add it to your `PATH`. Godot's [building guide](https://docs.godotengine.org/en/latest/engine_details/development/compiling/index.html) covers the tools in more detail.
 
 ## Using it
 
 Run these inside a Godot project:
 
 ```sh
-neo sync
-neo check
-neo refs res://scripts/player.gd
-neo mv --dry-run res://scripts/player.gd res://actors/player.gd
-neo run res://main.tscn --seconds 5 --capture 60,120
-neo render scene res://main.tscn
-neo open
+tarragon sync
+tarragon check
+tarragon refs res://scripts/player.gd
+tarragon mv --dry-run res://scripts/player.gd res://actors/player.gd
+tarragon run res://main.tscn --seconds 5 --capture 60,120
+tarragon render scene res://main.tscn
+tarragon open
 ```
 
 ### With an MCP client
 
-The engine has an MCP server built in, and `neo mcp` connects a client to it. For a client that reads `.mcp.json` from the project folder:
+The engine has an MCP server built in, and `tarragon mcp` connects a client to it. For a client that reads `.mcp.json` from the project folder:
 
 ```json
 {
   "mcpServers": {
-    "neo": {
-      "command": "C:/path/to/tarragon/bin/neo.exe",
+    "tarragon": {
+      "command": "C:/path/to/tarragon/bin/tarragon.exe",
       "args": ["mcp"]
     }
   }
@@ -82,19 +82,19 @@ This refuses a commit that breaks a script, a shader or a reference. Save it as 
 
 ```sh
 #!/bin/sh
-exec neo check --staged
+exec tarragon check --staged
 ```
 
 ## Limits
 
 - Only Windows has been tried. Parts of the Linux code have never been compiled, and Linux and macOS have no file watcher of their own, so they look for changes once a second.
-- The first sync of a very large project takes minutes, and so does its first `neo check`.
+- The first sync of a very large project takes minutes, and so does its first `tarragon check`.
 - Shaders written inside a scene or resource file are not checked.
-- `neo test` does not run GUT suites.
+- `tarragon test` does not run GUT suites.
 
 ## Where the code is
 
-Most of it is in [`modules/neo`](../modules/neo), with small hooks in the engine marked `neo:`. The tests are in [`modules/neo/tests`](../modules/neo/tests).
+Most of it is in [`modules/tarragon`](../modules/tarragon), with small hooks in the engine marked `tarragon:`. The tests are in [`modules/tarragon/tests`](../modules/tarragon/tests).
 
 ## License
 

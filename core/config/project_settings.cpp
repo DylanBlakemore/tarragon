@@ -37,8 +37,8 @@
 #include "core/io/file_access.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/marshalls.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_uid.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
@@ -430,8 +430,8 @@ Variant ProjectSettings::get_setting_with_override(const StringName &p_name) con
 			// Custom features are checked in OS.has_feature() already. No need to check twice.
 			const RBMap<StringName, VariantContainer>::Element *override_prop = props.find((*overrides)[i].second);
 			if (override_prop) {
-				if (unlikely(NeoInputs::is_tracing())) {
-					NeoInputs::setting_noted(p_name, override_prop->get().variant);
+				if (unlikely(TarragonInputs::is_tracing())) {
+					TarragonInputs::setting_noted(p_name, override_prop->get().variant);
 				}
 				return override_prop->get().variant;
 			}
@@ -444,8 +444,8 @@ Variant ProjectSettings::get_setting_with_override(const StringName &p_name) con
 		return Variant();
 	}
 
-	if (unlikely(NeoInputs::is_tracing())) {
-		NeoInputs::setting_noted(p_name, prop->get().variant);
+	if (unlikely(TarragonInputs::is_tracing())) {
+		TarragonInputs::setting_noted(p_name, prop->get().variant);
 	}
 	return prop->get().variant;
 }
@@ -966,13 +966,13 @@ Error ProjectSettings::_load_settings_binary(const String &p_path) {
 Error ProjectSettings::_load_settings_text(const String &p_path) {
 	Error err;
 #ifdef TOOLS_ENABLED
-	// neo: keep the text as read, taken before the parse. A later save writes
+	// tarragon: keep the text as read, taken before the parse. A later save writes
 	// only the keys this process changed relative to it.
 	if (p_path.get_file() == "project.godot") {
-		NeoHooks::project_text_at_load = FileAccess::get_file_as_string(p_path, &err);
-		NeoHooks::project_text_at_load_valid = err == OK;
-		if (NeoHooks::config_loading) {
-			NeoHooks::config_loading(p_path);
+		TarragonHooks::project_text_at_load = FileAccess::get_file_as_string(p_path, &err);
+		TarragonHooks::project_text_at_load_valid = err == OK;
+		if (TarragonHooks::config_loading) {
+			TarragonHooks::config_loading(p_path);
 		}
 	}
 #endif
@@ -1178,7 +1178,7 @@ Error ProjectSettings::_save_settings_binary(const String &p_file, const RBMap<S
 }
 
 Error ProjectSettings::_save_settings_text(const String &p_file, const RBMap<String, List<String>> &p_props, const CustomMap &p_custom, const String &p_custom_features) {
-	// neo: the text is built in memory first, so the module can reduce it to
+	// tarragon: the text is built in memory first, so the module can reduce it to
 	// the keys that changed before anything touches the file.
 	String text;
 	text += "; Engine configuration file.\n";
@@ -1222,8 +1222,8 @@ Error ProjectSettings::_save_settings_text(const String &p_file, const RBMap<Str
 		}
 	}
 
-	if (NeoHooks::config_saving && p_file == get_resource_path().path_join("project.godot")) {
-		if (!NeoHooks::config_saving(p_file, text)) {
+	if (TarragonHooks::config_saving && p_file == get_resource_path().path_join("project.godot")) {
+		if (!TarragonHooks::config_saving(p_file, text)) {
 			return ERR_FILE_CANT_WRITE;
 		}
 	}

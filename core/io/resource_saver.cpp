@@ -32,8 +32,8 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 
@@ -123,9 +123,9 @@ Error ResourceSaver::save(RequiredParam<Resource> p_resource, const String &p_pa
 
 		String local_path = ProjectSettings::get_singleton()->localize_path(path);
 
-		// neo: a save over a file that changed on disk since this process read it is refused.
-		if (NeoHooks::resource_saving) {
-			const Error refused = NeoHooks::resource_saving(resource.ptr(), local_path);
+		// tarragon: a save over a file that changed on disk since this process read it is refused.
+		if (TarragonHooks::resource_saving) {
+			const Error refused = TarragonHooks::resource_saving(resource.ptr(), local_path);
 			if (refused != OK) {
 				return refused;
 			}
@@ -137,8 +137,8 @@ Error ResourceSaver::save(RequiredParam<Resource> p_resource, const String &p_pa
 
 		err = saver[i]->save(resource, path, p_flags);
 
-		if (err == OK && NeoHooks::resource_saved) {
-			NeoHooks::resource_saved(local_path);
+		if (err == OK && TarragonHooks::resource_saved) {
+			TarragonHooks::resource_saved(local_path);
 		}
 
 		if (err == OK) {
@@ -177,8 +177,8 @@ Error ResourceSaver::set_uid(const String &p_path, ResourceUID::ID p_uid) {
 	for (int i = 0; i < saver_count; i++) {
 		err = saver[i]->set_uid(path, p_uid);
 		if (err == OK) {
-			if (NeoHooks::resource_saved) {
-				NeoHooks::resource_saved(ProjectSettings::get_singleton()->localize_path(path));
+			if (TarragonHooks::resource_saved) {
+				TarragonHooks::resource_saved(ProjectSettings::get_singleton()->localize_path(path));
 			}
 			break;
 		}

@@ -1379,7 +1379,7 @@ private:
 	friend class GDScriptAnalyzer;
 	friend class GDScriptParserRef;
 	friend class GDScriptLinter;
-	friend class NeoScriptCheck;
+	friend class TarragonScriptCheck;
 
 	bool _is_tool = false;
 	String script_path;

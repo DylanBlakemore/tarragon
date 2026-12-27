@@ -1,0 +1,50 @@
+#!/usr/bin/env python
+from misc.utility.scons_hints import *
+
+import os
+
+import methods
+
+Import("env")
+Import("env_modules")
+
+env_tarragon = env_modules.Clone()
+
+# Films are saved as animated WebP with the encoder of the webp module.
+if env["builtin_libwebp"]:
+    env_tarragon.Prepend(CPPPATH=["#thirdparty/libwebp/src"])
+
+module_obj = []
+env_tarragon.add_source_files(module_obj, "*.cpp")
+# What runs inside a game process: the gym resource, the run driver, the test runner.
+env_tarragon.add_source_files(module_obj, "runtime/*.cpp")
+if env.editor_build:
+
+    def make_page(target, source, env):
+        """The page the owner serves, as bytes in the binary."""
+        buffer = methods.get_buffer(str(source[0]))
+        with methods.generated_wrapper(str(target[0])) as file:
+            file.write("inline constexpr int _tarragon_page_size = %d;\n" % len(buffer))
+            file.write("inline constexpr unsigned char _tarragon_page[] = {\n\t%s\n};\n" % methods.format_buffer(buffer, 1))
+
+    env.CommandNoCache("editor/tarragon_page.gen.h", "editor/ui/tarragon_page.html", env.Run(make_page))
+    env_tarragon.add_source_files(module_obj, "editor/*.cpp")
+env.modules_sources += module_obj
+
+# The "tarragon" client is a separate small program with no engine code in it, so that
+# it starts in a few milliseconds.
+if env.editor_build and os.path.exists(File("cli/tarragon_cli.cpp").srcnode().abspath):
+    env_cli = env.Clone()
+    env_cli["LIBS"] = []
+    cli_suffix = ""
+    if env["platform"] == "windows":
+        cli_suffix = ".exe"
+        if env.msvc:
+            env_cli.Append(LINKFLAGS=["/SUBSYSTEM:CONSOLE", "ws2_32.lib", "shell32.lib"])
+        else:
+            env_cli.Append(LINKFLAGS=["-Wl,--subsystem,console", "-s"])
+            env_cli.Append(LIBS=["ws2_32", "shell32"])
+    else:
+        env_cli.Append(LIBS=["pthread"])
+    cli_obj = env_cli.Object("cli/tarragon_cli.cpp")
+    env_cli.add_program("#bin/tarragon", cli_obj, PROGSUFFIX=cli_suffix)

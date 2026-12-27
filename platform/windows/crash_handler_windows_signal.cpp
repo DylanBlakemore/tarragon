@@ -30,7 +30,7 @@
 
 #include "crash_handler_windows.h"
 
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
 #include "core/object/script_language.h"
@@ -68,7 +68,7 @@ struct CrashHandlerData {
 	bool sym_ok = false;
 	uint64_t image_begin = 0;
 	uint64_t image_end = 0;
-	bool named = false; // neo: this address was printed with the name from the symbol table.
+	bool named = false; // tarragon: this address was printed with the name from the symbol table.
 };
 
 struct module_data {
@@ -105,7 +105,7 @@ public:
 
 int symbol_callback(void *data, uintptr_t pc, const char *filename, int lineno, const char *function);
 
-// neo: a build without debugging information still has its symbol table, which
+// tarragon: a build without debugging information still has its symbol table, which
 // knows the function an address is in.
 static void name_callback(void *data, uintptr_t pc, const char *name, uintptr_t value, uintptr_t size) {
 	if (name) {
@@ -370,10 +370,10 @@ static String find_debugsymbols(const String &p_exec_path) {
 extern void CrashHandlerException(int signal) {
 	CrashHandlerData data;
 
-	// neo: the exit code Windows gives a process that ends by this fault.
+	// tarragon: the exit code Windows gives a process that ends by this fault.
 	const uint32_t code = signal == SIGSEGV ? 0xC0000005 : (signal == SIGILL ? 0xC000001D : 0xC0000094);
-	if (NeoHooks::crashed) {
-		NeoHooks::crashed(code);
+	if (TarragonHooks::crashed) {
+		TarragonHooks::crashed(code);
 	}
 	if (OS::get_singleton() == nullptr || OS::get_singleton()->is_disable_crash_handler() || IsDebuggerPresent()) {
 		return;
@@ -457,10 +457,10 @@ extern void CrashHandlerException(int signal) {
 		}
 	}
 
-	if (NeoHooks::unattended) {
-		// neo: the process ends here. Left to Windows error reporting, it would
+	if (TarragonHooks::unattended) {
+		// tarragon: the process ends here. Left to Windows error reporting, it would
 		// stay for many seconds and keep its log and the project open.
-		TerminateProcess(GetCurrentProcess(), NeoHooks::run_spec.is_empty() ? code : 3);
+		TerminateProcess(GetCurrentProcess(), TarragonHooks::run_spec.is_empty() ? code : 3);
 	}
 }
 #endif

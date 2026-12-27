@@ -317,8 +317,8 @@ class EditorFileSystem : public Node {
 	Mutex update_script_mutex;
 	HashMap<String, ScriptClassInfoUpdate> update_script_paths;
 	HashSet<String> update_script_paths_documentation;
-	bool updating_script_classes = false; // neo
-	bool updating_script_documentation = false; // neo
+	bool updating_script_classes = false; // tarragon
+	bool updating_script_documentation = false; // tarragon
 	void _queue_update_script_class(const String &p_path, const ScriptClassInfoUpdate &p_script_update);
 	void _update_script_classes();
 	void _update_script_documentation();
@@ -328,7 +328,7 @@ class EditorFileSystem : public Node {
 
 	Mutex update_scene_mutex;
 	HashSet<String> update_scene_paths;
-	bool updating_scene_groups = false; // neo
+	bool updating_scene_groups = false; // tarragon
 	void _queue_update_scene_groups(const String &p_path);
 	void _update_scene_groups();
 	void _update_pending_scene_groups();
@@ -364,7 +364,7 @@ class EditorFileSystem : public Node {
 
 	void _reimport_thread(uint32_t p_index, ImportThreadData *p_import_data);
 
-	// neo: outputs of an earlier import, put in place without running the importer.
+	// tarragon: outputs of an earlier import, put in place without running the importer.
 	struct RestoreData {
 		const ImportFile *files = nullptr;
 		uint8_t *restored = nullptr;
@@ -406,10 +406,10 @@ public:
 	void scan_changes();
 	void update_file(const String &p_file);
 	void update_files(const Vector<String> &p_script_paths);
-	// neo: makes the next scan_changes() re-test these paths whatever their timestamps say.
-	void neo_mark_dirty(const Vector<String> &p_paths);
-	// neo: like reimport_files, and the importers run even where a stored import would do.
-	void neo_reimport_anew(const Vector<String> &p_files);
+	// tarragon: makes the next scan_changes() re-test these paths whatever their timestamps say.
+	void tarragon_mark_dirty(const Vector<String> &p_paths);
+	// tarragon: like reimport_files, and the importers run even where a stored import would do.
+	void tarragon_reimport_anew(const Vector<String> &p_files);
 	HashSet<String> get_valid_extensions() const;
 	void register_global_class_script(const String &p_search_path, const String &p_target_path);
 

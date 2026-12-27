@@ -33,8 +33,8 @@
 #include "core/config/engine.h"
 #include "core/io/file_access.h"
 #include "core/io/missing_resource.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
@@ -258,8 +258,8 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 
 	//Vector<Variant> properties;
 
-	if (NeoHooks::scene_instantiating) {
-		NeoHooks::scene_instantiating(get_path());
+	if (TarragonHooks::scene_instantiating) {
+		TarragonHooks::scene_instantiating(get_path());
 	}
 
 	const NodeData *nd = &nodes[0];
@@ -287,7 +287,7 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 #ifdef DEBUG_ENABLED
 			if (!nparent && (n.parent & FLAG_ID_IS_PATH)) {
 				WARN_PRINT(String("Parent path '" + String(node_paths[n.parent & FLAG_MASK]) + "' for node '" + String(snames[n.name]) + "' has vanished when instantiating: '" + get_path() + "'.").ascii().get_data());
-				NeoHooks::report_load_issue(get_path(), NEO_LOSS_VANISHED_PARENT, String(snames[n.name]), String(node_paths[n.parent & FLAG_MASK]));
+				TarragonHooks::report_load_issue(get_path(), TARRAGON_LOSS_VANISHED_PARENT, String(snames[n.name]), String(node_paths[n.parent & FLAG_MASK]));
 				old_parent_path = String(node_paths[n.parent & FLAG_MASK]).trim_prefix("./").replace_char('/', '@');
 				nparent = ret_nodes[0];
 			}
@@ -387,7 +387,7 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 #ifdef DEBUG_ENABLED
 				if (!node) {
 					WARN_PRINT(String("Node '" + String(ret_nodes[0]->get_path_to(parent)) + "/" + String(snames[n.name]) + "' was modified from inside an instance, but it has vanished.").ascii().get_data());
-					NeoHooks::report_load_issue(get_path(), NEO_LOSS_VANISHED_NODE, String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), String());
+					TarragonHooks::report_load_issue(get_path(), TARRAGON_LOSS_VANISHED_NODE, String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), String());
 				}
 #endif
 			}
@@ -575,9 +575,9 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 
 						if (set_valid) {
 							node->set(snames[nprops[j].name], value, &valid);
-							if ((!valid || value.get_type() == Variant::NIL) && NeoHooks::load_issue) {
-								// neo: the node has no such property, or null is not a value it can have.
-								NeoHooks::report_value_set(get_path(), node, i == 0 ? String(".") : String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), snames[nprops[j].name], value, valid);
+							if ((!valid || value.get_type() == Variant::NIL) && TarragonHooks::load_issue) {
+								// tarragon: the node has no such property, or null is not a value it can have.
+								TarragonHooks::report_value_set(get_path(), node, i == 0 ? String(".") : String(ret_nodes[0]->get_path_to(parent)).path_join(String(snames[n.name])), snames[nprops[j].name], value, valid);
 							}
 						}
 						if (p_edit_state == GEN_EDIT_STATE_INSTANCE && value.get_type() != Variant::OBJECT) {
@@ -615,7 +615,7 @@ Node *SceneState::_instantiate(GenEditState p_edit_state, LocalVector<DeferredNo
 								// Bring consistency back by letting it be assigned a non-clashing name.
 								// This simple workaround at least avoids leaks and helps the user realize
 								// something awkward has happened.
-								NeoHooks::report_load_issue(get_path(), NEO_LOSS_NAME_CLASH, String(ret_nodes[0]->get_path_to(existing)), String());
+								TarragonHooks::report_load_issue(get_path(), TARRAGON_LOSS_NAME_CLASH, String(ret_nodes[0]->get_path_to(existing)), String());
 								if (instantiation_warn_notify) {
 									instantiation_warn_notify(vformat(
 											TTR("An incoming node's name clashes with %s already in the scene (presumably, from a more nested instance).\nThe less nested node will be renamed. Please fix and re-save the scene."),

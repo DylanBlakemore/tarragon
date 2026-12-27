@@ -30,8 +30,8 @@
 
 #include "resource_format_text.h"
 
-#include "core/io/neo_file_buffer.h"
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_file_buffer.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
@@ -670,11 +670,11 @@ Error ResourceLoaderText::load() {
 					}
 
 					if (set_valid) {
-						bool neo_valid = true;
-						res->set(assign, value, &neo_valid);
-						if (!neo_valid || value.get_type() == Variant::NIL) {
-							// neo: the class has no such property, or null is not a value it can have.
-							NeoHooks::report_value_set(local_path, res.ptr(), "sub_resource " + id, assign, value, neo_valid);
+						bool tarragon_valid = true;
+						res->set(assign, value, &tarragon_valid);
+						if (!tarragon_valid || value.get_type() == Variant::NIL) {
+							// tarragon: the class has no such property, or null is not a value it can have.
+							TarragonHooks::report_value_set(local_path, res.ptr(), "sub_resource " + id, assign, value, tarragon_valid);
 						}
 					}
 				}
@@ -814,10 +814,10 @@ Error ResourceLoaderText::load() {
 				}
 
 				if (set_valid) {
-					bool neo_valid = true;
-					resource->set(assign, value, &neo_valid);
-					if (!neo_valid || value.get_type() == Variant::NIL) {
-						NeoHooks::report_value_set(local_path, resource.ptr(), "resource", assign, value, neo_valid);
+					bool tarragon_valid = true;
+					resource->set(assign, value, &tarragon_valid);
+					if (!tarragon_valid || value.get_type() == Variant::NIL) {
+						TarragonHooks::report_value_set(local_path, resource.ptr(), "resource", assign, value, tarragon_valid);
 					}
 				}
 				//it's assignment
@@ -1719,10 +1719,10 @@ Error ResourceFormatSaverTextInstance::save(const String &p_path, const Ref<Reso
 	}
 
 	Error err;
-	// neo: "neo fmt" asks for the text a save of p_path would produce without touching p_path.
+	// tarragon: "tarragon fmt" asks for the text a save of p_path would produce without touching p_path.
 	Ref<FileAccess> f;
-	if (NeoHooks::text_save_buffer) {
-		f = Ref<FileAccess>(memnew(NeoFileBuffer(NeoHooks::text_save_buffer)));
+	if (TarragonHooks::text_save_buffer) {
+		f = Ref<FileAccess>(memnew(TarragonFileBuffer(TarragonHooks::text_save_buffer)));
 		err = OK;
 	} else {
 		f = FileAccess::open(p_path, FileAccess::WRITE, &err);

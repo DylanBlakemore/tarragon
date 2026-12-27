@@ -35,10 +35,10 @@
 #include "core/extension/gdextension_manager.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_importer.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
@@ -867,7 +867,7 @@ bool EditorFileSystem::_update_scan_actions() {
 
 	Vector<String> reimports;
 	Vector<String> reloads;
-	Vector<String> updates; // neo: changed scripts that are not loaded.
+	Vector<String> updates; // tarragon: changed scripts that are not loaded.
 
 	EditorProgress *ep = nullptr;
 	if (scan_actions.size() > 1) {
@@ -991,7 +991,7 @@ bool EditorFileSystem::_update_scan_actions() {
 				ERR_CONTINUE(idx == -1);
 				String full_path = ia.dir->get_file_path(idx);
 				if (!FileAccess::exists(full_path)) {
-					// neo: it vanished after its folder was listed. The next scan removes it.
+					// tarragon: it vanished after its folder was listed. The next scan removes it.
 					break;
 				}
 
@@ -1027,7 +1027,7 @@ bool EditorFileSystem::_update_scan_actions() {
 				if (ResourceCache::has(ia.dir->get_file_path(idx))) {
 					reloads.push_back(ia.dir->get_file_path(idx));
 				} else if (ClassDB::is_parent_class(ia.dir->files[idx]->type, SNAME("Script"))) {
-					// neo: a script that is not loaded can gain, lose or rename its global class too.
+					// tarragon: a script that is not loaded can gain, lose or rename its global class too.
 					updates.push_back(ia.dir->get_file_path(idx));
 				}
 			} break;
@@ -1265,8 +1265,8 @@ void EditorFileSystem::_process_file_system(const ScannedDirectory *p_scan_dir, 
 
 		FileCache *fc = file_cache.getptr(path);
 		uint64_t mt = FileAccess::get_modified_time(path);
-		if (!fc && NeoHooks::scan_identity) {
-			NeoHooks::scan_identity(path, false);
+		if (!fc && TarragonHooks::scan_identity) {
+			TarragonHooks::scan_identity(path, false);
 		}
 
 		if (_can_import_file(scan_file)) {
@@ -1534,8 +1534,8 @@ void EditorFileSystem::_scan_fs_changes(EditorFileSystemDirectory *p_dir, ScanPr
 					fi->file = f;
 
 					String path = cd.path_join(fi->file);
-					if (NeoHooks::scan_identity) {
-						NeoHooks::scan_identity(path, false);
+					if (TarragonHooks::scan_identity) {
+						TarragonHooks::scan_identity(path, false);
 					}
 					fi->modified_time = FileAccess::get_modified_time(path);
 					fi->import_modified_time = 0;
@@ -1647,8 +1647,8 @@ void EditorFileSystem::_scan_fs_changes(EditorFileSystemDirectory *p_dir, ScanPr
 }
 
 void EditorFileSystem::_delete_internal_files(const String &p_file) {
-	if (NeoHooks::scan_identity) {
-		NeoHooks::scan_identity(p_file, true);
+	if (TarragonHooks::scan_identity) {
+		TarragonHooks::scan_identity(p_file, true);
 	}
 	if (FileAccess::exists(p_file + ".import")) {
 		List<String> paths;
@@ -2117,7 +2117,7 @@ EditorFileSystem::ScriptClassInfo EditorFileSystem::_get_global_script_class(con
 	ScriptClassInfo info;
 	for (int i = 0; i < ScriptServer::get_language_count(); i++) {
 		if (ScriptServer::get_language(i)->handles_global_class_type(p_type)) {
-			NeoFileWork work(p_path, "scan"); // neo: this parses the script.
+			TarragonFileWork work(p_path, "scan"); // tarragon: this parses the script.
 			if (!work.is_allowed()) {
 				break;
 			}
@@ -2185,7 +2185,7 @@ void EditorFileSystem::_update_script_classes() {
 	}
 
 	{
-		// neo: a progress step can run a whole editor frame, and a file registered in
+		// tarragon: a progress step can run a whole editor frame, and a file registered in
 		// it runs this function again. So each file leaves the list before it is
 		// worked on, and whoever comes finds what is left, new files included.
 		const bool nested = updating_script_classes;
@@ -2245,7 +2245,7 @@ void EditorFileSystem::_update_script_documentation() {
 		return;
 	}
 
-	// neo: as in _update_script_classes().
+	// tarragon: as in _update_script_classes().
 	const bool nested = updating_script_documentation;
 	updating_script_documentation = true;
 
@@ -2377,7 +2377,7 @@ void EditorFileSystem::_update_scene_groups() {
 		return;
 	}
 
-	// neo: as in _update_script_classes().
+	// tarragon: as in _update_script_classes().
 	const bool nested = updating_scene_groups;
 	updating_scene_groups = true;
 
@@ -2620,11 +2620,11 @@ void EditorFileSystem::update_files(const Vector<String> &p_script_paths) {
 	}
 }
 
-// neo: the file watcher knows exactly which paths changed. Modification times have
+// tarragon: the file watcher knows exactly which paths changed. Modification times have
 // one-second resolution, so a second write inside the same second is invisible to
 // scan_changes(). Zeroing the recorded times forces a re-test of each path, and of
 // its directory listing so that additions and removals are seen.
-void EditorFileSystem::neo_mark_dirty(const Vector<String> &p_paths) {
+void EditorFileSystem::tarragon_mark_dirty(const Vector<String> &p_paths) {
 	if (!filesystem || scanning || scanning_changes) {
 		return;
 	}
@@ -2924,13 +2924,13 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	print_verbose(vformat("EditorFileSystem: %s file: %s", p_only_restore ? "Looking for an earlier import of" : "Importing", p_file));
 	uint64_t start_time = OS::get_singleton()->get_ticks_msec();
 	if (!FileAccess::exists(p_file)) {
-		// neo: importing a file that has vanished would overwrite the record of the
+		// tarragon: importing a file that has vanished would overwrite the record of the
 		// content it had, which is what a move is recognized by.
 		return ERR_FILE_NOT_FOUND;
 	}
-	NeoFileWork work(p_file, "import");
+	TarragonFileWork work(p_file, "import");
 	if (!work.is_allowed()) {
-		return ERR_SKIP; // neo: importing this file crashed the engine.
+		return ERR_SKIP; // tarragon: importing this file crashed the engine.
 	}
 
 	EditorFileSystemDirectory *fs = nullptr;
@@ -3014,7 +3014,7 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	if (!importer_name.is_empty()) {
 		importer = ResourceFormatImporter::get_singleton()->get_importer_by_name(importer_name);
 		if (importer.is_null() && Engine::get_singleton()->is_recovery_mode_hint()) {
-			// neo: the importer belongs to an editor plugin, and those are off. Going on
+			// tarragon: the importer belongs to an editor plugin, and those are off. Going on
 			// would write another importer into the project's .import file.
 			return ERR_UNAVAILABLE;
 		}
@@ -3029,7 +3029,7 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		}
 	}
 
-	HashSet<StringName> foreign_params; // neo.
+	HashSet<StringName> foreign_params; // tarragon.
 	if (FileAccess::exists(p_file + ".import")) {
 		HashSet<StringName> own_params;
 		for (const KeyValue<StringName, Variant> &E : params) {
@@ -3074,7 +3074,7 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	List<String> import_variants;
 	List<String> gen_files;
 	Variant meta;
-	NeoImportJob job;
+	TarragonImportJob job;
 	job.source = p_file;
 	job.base_path = base_path;
 	job.group_file = group_file;
@@ -3089,16 +3089,16 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 
 	Error err = OK;
 	if (p_only_restore) {
-		if (!NeoHooks::import_restore || !NeoHooks::import_restore(job)) {
+		if (!TarragonHooks::import_restore || !TarragonHooks::import_restore(job)) {
 			return ERR_DOES_NOT_EXIST;
 		}
 	} else {
-		if (NeoHooks::import_started) {
-			NeoHooks::import_started(job);
+		if (TarragonHooks::import_started) {
+			TarragonHooks::import_started(job);
 		}
 		err = importer->import(uid, p_file, base_path, params, &import_variants, &gen_files, &meta);
-		if (NeoHooks::import_ended) {
-			NeoHooks::import_ended(job, err);
+		if (TarragonHooks::import_ended) {
+			TarragonHooks::import_ended(job, err);
 		}
 	}
 
@@ -3216,8 +3216,8 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 			md5s->store_line("dest_md5=\"" + job.dest_md5 + "\"\n");
 		}
 	}
-	if (!p_only_restore && err == OK && NeoHooks::import_done) {
-		NeoHooks::import_done(job, dest_paths);
+	if (!p_only_restore && err == OK && TarragonHooks::import_done) {
+		TarragonHooks::import_done(job, dest_paths);
 	}
 
 	if (p_update_file_system) {
@@ -3467,7 +3467,7 @@ void EditorFileSystem::_restore_imports(Vector<ImportFile> &r_files, const HashS
 	r_files = left;
 }
 
-void EditorFileSystem::neo_reimport_anew(const Vector<String> &p_files) {
+void EditorFileSystem::tarragon_reimport_anew(const Vector<String> &p_files) {
 	importers_must_run = true;
 	reimport_files(p_files);
 	importers_must_run = false;
@@ -3553,7 +3553,7 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 	bool use_multiple_threads = false;
 #endif
 
-	if (NeoHooks::import_restore && !importers_must_run) {
+	if (TarragonHooks::import_restore && !importers_must_run) {
 		_restore_imports(reimport_files, groups_to_reimport, ep);
 	}
 
@@ -3631,7 +3631,7 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 		_find_group_files(filesystem, group_files, groups_to_reimport);
 		for (const KeyValue<String, Vector<String>> &E : group_files) {
 			ep->step(E.key.get_file(), from++, false);
-			NeoFileWork work(E.key, "import");
+			TarragonFileWork work(E.key, "import");
 			if (!work.is_allowed()) {
 				continue;
 			}
@@ -3644,8 +3644,8 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 		}
 	}
 	ep->step(TTR("Finalizing Asset Import..."), p_files.size());
-	if (NeoHooks::import_batch_ended) {
-		NeoHooks::import_batch_ended();
+	if (TarragonHooks::import_batch_ended) {
+		TarragonHooks::import_batch_ended();
 	}
 
 	ResourceUID::get_singleton()->update_cache(); // After reimporting, update the cache.
@@ -3673,7 +3673,7 @@ void EditorFileSystem::reimport_files(const Vector<String> &p_files) {
 Error EditorFileSystem::reimport_append(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant p_generator_parameters) {
 	Vector<String> reloads;
 	reloads.append(p_file);
-	NeoInputs::note(NeoInputs::OTHER_IMPORT, p_file);
+	TarragonInputs::note(TarragonInputs::OTHER_IMPORT, p_file);
 
 	// Emit the resource_reimporting signal for the single file before the actual importation.
 	emit_signal(SNAME("resources_reimporting"), reloads);
@@ -3708,7 +3708,7 @@ Ref<Resource> EditorFileSystem::_load_resource_on_startup(ResourceFormatImporter
 		return res;
 	}
 
-	// Retry after importing the resource. neo: or after finding an earlier import of it.
+	// Retry after importing the resource. tarragon: or after finding an earlier import of it.
 	if (singleton->_reimport_file(p_path, HashMap<StringName, Variant>(), "", nullptr, false, true) != OK && singleton->_reimport_file(p_path, HashMap<StringName, Variant>(), "", nullptr, false) != OK) {
 		return Ref<Resource>();
 	}

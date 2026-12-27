@@ -39,8 +39,8 @@
 #include "gdscript_tokenizer_buffer.h"
 #include "gdscript_warning.h"
 
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/templates/rb_set.h"
@@ -1140,9 +1140,9 @@ Error GDScript::load_source_code(const String &p_path) {
 		return OK;
 	}
 
-	// neo: scripts read as dependencies of other scripts do not pass through ResourceLoader.
-	if (NeoHooks::resource_loading) {
-		NeoHooks::resource_loading(p_path);
+	// tarragon: scripts read as dependencies of other scripts do not pass through ResourceLoader.
+	if (TarragonHooks::resource_loading) {
+		TarragonHooks::resource_loading(p_path);
 	}
 
 	Vector<uint8_t> sourcef;

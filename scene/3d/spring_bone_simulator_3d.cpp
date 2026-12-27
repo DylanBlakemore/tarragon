@@ -139,7 +139,7 @@ bool SpringBoneSimulator3D::_set(const StringName &p_path, const Variant &p_valu
 			} else if (prop == "gravity_direction") {
 				set_joint_gravity_direction(which, idx, p_value);
 			} else if (prop == "bone_name" || prop == "bone") {
-				// neo: _validate_dynamic_prop() has these stored, and _update_joints() works them out again.
+				// tarragon: _validate_dynamic_prop() has these stored, and _update_joints() works them out again.
 			} else {
 				return false;
 			}

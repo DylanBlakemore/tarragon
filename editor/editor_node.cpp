@@ -38,10 +38,10 @@
 #include "core/io/file_access.h"
 #include "core/io/image.h"
 #include "core/io/missing_resource.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_importer.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/keyboard.h"
@@ -1372,9 +1372,9 @@ void EditorNode::_resources_changed(const Vector<String> &p_resources) {
 		if (!res->editor_can_reload_from_file()) {
 			continue;
 		}
-		// neo: an edit made here and not yet saved is kept. The save is then
+		// tarragon: an edit made here and not yet saved is kept. The save is then
 		// refused, and the person chooses between the two versions.
-		if (res->is_edited() && NeoHooks::resource_saving) {
+		if (res->is_edited() && TarragonHooks::resource_saving) {
 			continue;
 		}
 		if (!res->get_path().is_resource_file() && !res->get_path().is_absolute_path()) {
@@ -1631,8 +1631,8 @@ void EditorNode::_remove_lock_file() {
 }
 
 void EditorNode::_scan_external_changes() {
-	// neo: files that changed on disk are reloaded or kept apart by the owner, with no dialog.
-	if (NeoHooks::editor_external_changes && NeoHooks::editor_external_changes()) {
+	// tarragon: files that changed on disk are reloaded or kept apart by the owner, with no dialog.
+	if (TarragonHooks::editor_external_changes && TarragonHooks::editor_external_changes()) {
 		return;
 	}
 	disk_changed_list->clear();
@@ -1834,9 +1834,9 @@ void EditorNode::save_resource_in_path(const Ref<Resource> &p_resource, const St
 	String path = ProjectSettings::get_singleton()->localize_path(p_path);
 	Error err = ResourceSaver::save(p_resource, path, flg | ResourceSaver::FLAG_REPLACE_SUBRESOURCE_PATHS);
 
-	if (err == NEO_ERR_SAVE_REFUSED && NeoHooks::resource_saving) {
+	if (err == TARRAGON_ERR_SAVE_REFUSED && TarragonHooks::resource_saving) {
 		saving_resources_in_path.erase(p_resource);
-		return; // neo: the owner has already said why it refused.
+		return; // tarragon: the owner has already said why it refused.
 	}
 	if (err != OK) {
 		if (ResourceLoader::is_imported(p_resource->get_path())) {
@@ -2163,8 +2163,8 @@ void EditorNode::trigger_menu_option(int p_option, bool p_confirmed) {
 }
 
 void EditorNode::_dialog_display_save_error(String p_file, Error p_error) {
-	if (p_error == NEO_ERR_SAVE_REFUSED && NeoHooks::resource_saving) {
-		return; // neo: the owner has already said why it refused.
+	if (p_error == TARRAGON_ERR_SAVE_REFUSED && TarragonHooks::resource_saving) {
+		return; // tarragon: the owner has already said why it refused.
 	}
 	if (p_error) {
 		switch (p_error) {
@@ -6149,7 +6149,7 @@ void EditorNode::progress_add_task(const String &p_task, const String &p_label, 
 }
 
 bool EditorNode::progress_task_step(const String &p_task, const String &p_state, int p_step, bool p_force_refresh) {
-	NeoInputsHeld inputs_held; // neo: this can run a whole frame in the middle of an import.
+	TarragonInputsHeld inputs_held; // tarragon: this can run a whole frame in the middle of an import.
 	if (!singleton) {
 		return false;
 	} else if (singleton->cmdline_mode) {
@@ -6468,7 +6468,7 @@ bool EditorNode::is_project_exporting() const {
 
 void EditorNode::show_save_accept(const String &p_text, const String &p_ok_text) {
 	current_menu_option = -1;
-	if (NeoHooks::editor_message && NeoHooks::editor_message(String(), p_text)) {
+	if (TarragonHooks::editor_message && TarragonHooks::editor_message(String(), p_text)) {
 		return;
 	}
 	if (save_accept) {
@@ -6481,7 +6481,7 @@ void EditorNode::show_save_accept(const String &p_text, const String &p_ok_text)
 }
 
 void EditorNode::show_warning(const String &p_text, const String &p_title) {
-	if (NeoHooks::editor_message && NeoHooks::editor_message(p_title, p_text)) {
+	if (TarragonHooks::editor_message && TarragonHooks::editor_message(p_title, p_text)) {
 		return;
 	}
 	if (warning) {
@@ -6538,7 +6538,7 @@ void EditorNode::save_editor_layout_delayed() {
 
 void EditorNode::_load_editor_layout() {
 	if (cmdline_mode) {
-		// neo: with no window there is nothing to lay out. Loading the layout would
+		// tarragon: with no window there is nothing to lay out. Loading the layout would
 		// open every scene and script the user had open, and load_editor_layout_done
 		// would let this process write its own layout over the user's.
 		return;
@@ -6810,7 +6810,7 @@ void EditorNode::_immediate_dialog_confirmed() {
 	immediate_dialog_confirmed = true;
 }
 bool EditorNode::immediate_confirmation_dialog(const String &p_text, const String &p_ok_text, const String &p_cancel_text, uint32_t p_wrap_width) {
-	// neo: with no window nobody can answer, and the loop below would never end.
+	// tarragon: with no window nobody can answer, and the loop below would never end.
 	// Take the cancel branch and say so.
 	if (!DisplayServer::get_singleton()->window_can_draw()) {
 		WARN_PRINT(vformat("Dialog skipped in headless mode, answered \"%s\": %s", p_cancel_text, p_text));

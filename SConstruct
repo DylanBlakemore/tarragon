@@ -895,7 +895,7 @@ else:
             # Emscripten can use separate -s for build options, so pass the alias directly to the linker.
             env.AppendUnique(LINKFLAGS=["-Wl,-s"])
         elif env["platform"] == "windows" and env["function_names"]:
-            pass  # neo: platform/windows/SCsub takes them out once they are saved.
+            pass  # tarragon: platform/windows/SCsub takes them out once they are saved.
         else:
             env.AppendUnique(LINKFLAGS=["-s"])
 

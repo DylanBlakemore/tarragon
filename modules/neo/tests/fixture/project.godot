@@ -1,8 +1,0 @@
-; Fixture project for the neo acceptance checks (modules/neo/tests/acceptance.py).
-
-config_version=5
-
-[application]
-
-config/name="neo fixture"
-config/features=PackedStringArray("4.7")

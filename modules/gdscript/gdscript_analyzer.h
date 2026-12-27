@@ -36,7 +36,7 @@
 #include "core/object/ref_counted.h"
 
 class GDScriptAnalyzer {
-	friend class NeoScriptCheck;
+	friend class TarragonScriptCheck;
 
 	GDScriptParser *parser = nullptr;
 

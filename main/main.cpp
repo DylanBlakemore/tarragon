@@ -42,8 +42,8 @@
 #include "core/input/input.h"
 #include "core/input/input_map.h"
 #include "core/io/dir_access.h"
-#include "core/io/neo_hooks.h"
-#include "core/io/neo_turn.h"
+#include "core/io/tarragon_hooks.h"
+#include "core/io/tarragon_turn.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/file_access_zip.h"
 #include "core/io/image.h"
@@ -649,8 +649,8 @@ void Main::print_help(const char *p_binary) {
 #endif // defined(OVERRIDE_PATH_ENABLED)
 #ifdef TOOLS_ENABLED
 	print_help_option("--import", "Starts the editor, waits for any resources to be imported, and then quits.\n", CLI_OPTION_AVAILABILITY_EDITOR);
-	print_help_option("--neo-serve", "Starts a headless editor that stays alive as the project's owner process. The \"neo\" client talks to it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
-	print_help_option("--neo-window", "Starts the editor with no message boxes: what they would say is printed. \"neo open\" uses it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--tarragon-serve", "Starts a headless editor that stays alive as the project's owner process. The \"tarragon\" client talks to it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--tarragon-window", "Starts the editor with no message boxes: what they would say is printed. \"tarragon open\" uses it.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--export-release <preset> <path>", "Export the project in release mode using the given preset and output path. The preset name should match one defined in \"export_presets.cfg\".\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("", "<path> should be absolute or relative to the project directory, and include the filename for the binary (e.g. \"builds/game.exe\").\n");
 	print_help_option("", "The target directory must exist.\n");
@@ -1567,16 +1567,16 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "-e" || arg == "--editor") { // starts editor
 
 			editor = true;
-		} else if (arg == "--neo-serve") { // neo: headless editor that stays alive as the project's owner process.
+		} else if (arg == "--tarragon-serve") { // tarragon: headless editor that stays alive as the project's owner process.
 
 			editor = true;
 			audio_driver = NULL_AUDIO_DRIVER;
 			display_driver = NULL_DISPLAY_DRIVER;
-			NeoHooks::unattended = true;
-		} else if (arg == "--neo-window") { // neo: an editor window opened by "neo open", with nobody there to answer a message box.
+			TarragonHooks::unattended = true;
+		} else if (arg == "--tarragon-window") { // tarragon: an editor window opened by "tarragon open", with nobody there to answer a message box.
 
 			editor = true;
-			NeoHooks::unattended = true;
+			TarragonHooks::unattended = true;
 		} else if (arg == "-p" || arg == "--project-manager") { // starts project manager
 			project_manager = true;
 		} else if (arg == "--recovery-mode") { // Enables recovery mode.
@@ -2057,25 +2057,25 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				goto error;
 			}
 
-		} else if (arg == "--neo-hidden") { // neo: the main window is created and never shown.
-			NeoHooks::hidden_window = true;
-		} else if (arg == "--neo-tree") { // neo: checks a commit or the git index, and ends.
-			if (!N || !NeoHooks::load_file_view(N->get().path_join("view.txt"))) {
-				OS::get_singleton()->print("Missing or unreadable <dir> argument for --neo-tree <dir>.\n");
+		} else if (arg == "--tarragon-hidden") { // tarragon: the main window is created and never shown.
+			TarragonHooks::hidden_window = true;
+		} else if (arg == "--tarragon-tree") { // tarragon: checks a commit or the git index, and ends.
+			if (!N || !TarragonHooks::load_file_view(N->get().path_join("view.txt"))) {
+				OS::get_singleton()->print("Missing or unreadable <dir> argument for --tarragon-tree <dir>.\n");
 				goto error;
 			}
-			NeoHooks::tree_dir = N->get();
-			NeoHooks::unattended = true;
+			TarragonHooks::tree_dir = N->get();
+			TarragonHooks::unattended = true;
 			N = N->next();
-		} else if (arg == "--neo-run" || arg == "--neo-user-dir" || arg == "--neo-shader-cache") { // neo: a run started by the project's owner (modules/neo/runtime).
+		} else if (arg == "--tarragon-run" || arg == "--tarragon-user-dir" || arg == "--tarragon-shader-cache") { // tarragon: a run started by the project's owner (modules/tarragon/runtime).
 			if (N) {
-				if (arg == "--neo-shader-cache") {
+				if (arg == "--tarragon-shader-cache") {
 					// Runs get a user:// of their own and share one shader cache.
 					Engine::get_singleton()->set_shader_cache_path(N->get());
-					NeoHooks::cache_dir = N->get();
+					TarragonHooks::cache_dir = N->get();
 				} else {
-					(arg == "--neo-run" ? NeoHooks::run_spec : NeoHooks::user_dir) = N->get().replace_char('\\', '/');
-					NeoHooks::unattended = NeoHooks::unattended || arg == "--neo-run";
+					(arg == "--tarragon-run" ? TarragonHooks::run_spec : TarragonHooks::user_dir) = N->get().replace_char('\\', '/');
+					TarragonHooks::unattended = TarragonHooks::unattended || arg == "--tarragon-run";
 				}
 				N = N->next();
 			} else {
@@ -2381,7 +2381,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	if (main_args.is_empty() && String(GLOBAL_GET("application/run/main_scene")) == "") {
 #ifdef TOOLS_ENABLED
-		if (!editor && !project_manager && NeoHooks::tree_dir.is_empty()) {
+		if (!editor && !project_manager && TarragonHooks::tree_dir.is_empty()) {
 #endif
 			const String error_msg = "Error: Can't run project: no main scene defined in the project.\n";
 			OS::get_singleton()->print("%s", error_msg.utf8().get_data());
@@ -2882,9 +2882,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		audio_driver_idx = 0;
 	}
 
-	if (Engine::get_singleton()->get_write_movie_path() != String() || NeoHooks::hidden_window) {
+	if (Engine::get_singleton()->get_write_movie_path() != String() || TarragonHooks::hidden_window) {
 		// Always use dummy driver for audio driver (which is last), also in no threaded mode.
-		// neo: a hidden run mixes its audio once per frame, as a movie does.
+		// tarragon: a hidden run mixes its audio once per frame, as a movie does.
 		audio_driver_idx = AudioDriverManager::get_driver_count() - 1;
 		AudioDriverDummy::get_dummy_singleton()->set_use_threads(false);
 	}
@@ -3167,7 +3167,7 @@ Error _parse_resource_dummy(void *p_data, VariantParser::Stream *p_stream, Ref<R
 }
 
 Error Main::setup2(bool p_show_boot_logo) {
-	int neo_start_place = -1;
+	int tarragon_start_place = -1;
 	GodotProfileZone("setup2");
 	OS::get_singleton()->benchmark_begin_measure("Startup", "Main::Setup2");
 
@@ -3433,8 +3433,8 @@ Error Main::setup2(bool p_show_boot_logo) {
 				window_flags |= DisplayServerEnums::WINDOW_FLAG_TRANSPARENT_BIT;
 			}
 		}
-		if (NeoHooks::hidden_window) {
-			// neo: a client area of exactly the size asked for, whatever the project's window settings.
+		if (TarragonHooks::hidden_window) {
+			// tarragon: a client area of exactly the size asked for, whatever the project's window settings.
 			window_mode = DisplayServerEnums::WINDOW_MODE_WINDOWED;
 			window_flags = DisplayServerEnums::WINDOW_FLAG_BORDERLESS_BIT;
 		}
@@ -3462,7 +3462,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 		String rendering_driver = OS::get_singleton()->get_current_rendering_driver_name();
 #ifdef TOOLS_ENABLED
 		if (editor || project_manager) {
-			neo_start_place = NeoStartPlaces::wait_and_take(); // neo: until the renderer has started, below. For a run, its owner has one.
+			tarragon_start_place = TarragonStartPlaces::wait_and_take(); // tarragon: until the renderer has started, below. For a run, its owner has one.
 		}
 #endif
 		display_server = DisplayServer::create(display_driver_idx, rendering_driver, window_mode, window_vsync_mode, window_flags, window_position, window_size, init_screen, context, init_embed_parent_window_id, err);
@@ -3488,7 +3488,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 		}
 
 		if (err != OK || display_server == nullptr) {
-			NeoStartPlaces::leave(neo_start_place);
+			TarragonStartPlaces::leave(tarragon_start_place);
 			ERR_PRINT("Unable to create DisplayServer, all display drivers failed.\nUse \"--headless\" command line argument to run the engine in headless mode if this is desired (e.g. for continuous integration).");
 
 			memdelete(display_server);
@@ -3550,7 +3550,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 			}
 		}
 #endif
-		if (display_server->has_feature(DisplayServerEnums::FEATURE_SUBWINDOWS) && !NeoHooks::hidden_window) {
+		if (display_server->has_feature(DisplayServerEnums::FEATURE_SUBWINDOWS) && !TarragonHooks::hidden_window) {
 			display_server->show_window(DisplayServerEnums::MAIN_WINDOW_ID);
 		}
 
@@ -3662,7 +3662,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 		rendering_server = memnew(RenderingServerDefault(OS::get_singleton()->is_separate_thread_rendering_enabled()));
 
 		rendering_server->init();
-		NeoStartPlaces::leave(neo_start_place);
+		TarragonStartPlaces::leave(tarragon_start_place);
 		//rendering_server->call_set_use_vsync(OS::get_singleton()->_use_vsync);
 		rendering_server->set_render_loop_enabled(!disable_render_loop);
 
@@ -3722,7 +3722,7 @@ Error Main::setup2(bool p_show_boot_logo) {
 
 		MAIN_PRINT("Main: Setup Logo");
 
-		if (!init_embed_parent_window_id && !NeoHooks::hidden_window) {
+		if (!init_embed_parent_window_id && !TarragonHooks::hidden_window) {
 			if (init_windowed) {
 				//do none..
 			} else if (init_maximized) {
@@ -4107,8 +4107,8 @@ static MainTimerSync main_timer_sync;
 // and should move on to `OS::run`, and EXIT_FAILURE otherwise for
 // an early exit with that error code.
 int Main::start() {
-	if (NeoHooks::game_stage) {
-		NeoHooks::game_stage(NEO_STAGE_BEGIN);
+	if (TarragonHooks::game_stage) {
+		TarragonHooks::game_stage(TARRAGON_STAGE_BEGIN);
 	}
 
 	GodotProfileZone("start");
@@ -4532,8 +4532,8 @@ int Main::start() {
 	}
 
 	OS::get_singleton()->set_main_loop(main_loop);
-	if (NeoHooks::game_stage) {
-		NeoHooks::game_stage(NEO_STAGE_MAIN_LOOP);
+	if (TarragonHooks::game_stage) {
+		TarragonHooks::game_stage(TARRAGON_STAGE_MAIN_LOOP);
 	}
 
 	SceneTree *sml = Object::cast_to<SceneTree>(main_loop);
@@ -4989,8 +4989,8 @@ int Main::start() {
 	}
 #endif
 
-	if (NeoHooks::game_stage) {
-		NeoHooks::game_stage(NEO_STAGE_STARTED);
+	if (TarragonHooks::game_stage) {
+		TarragonHooks::game_stage(TARRAGON_STAGE_STARTED);
 	}
 
 	OS::get_singleton()->benchmark_end_measure("Startup", "Main::Start");
@@ -5375,8 +5375,8 @@ void Main::cleanup(bool p_force) {
 
 	OS::get_singleton()->delete_main_loop();
 
-	if (NeoHooks::leaving) {
-		NeoHooks::leaving();
+	if (TarragonHooks::leaving) {
+		TarragonHooks::leaving();
 	}
 
 	OS::get_singleton()->_cmdline.clear();

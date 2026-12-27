@@ -32,7 +32,7 @@
 
 #include "core/io/config_file.h"
 #include "core/io/file_access.h"
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/callable_mp.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/main/timer.h"
@@ -118,10 +118,10 @@ void EditorExport::_save() {
 		}
 	}
 
-	// neo: only the keys this process changed are written, into the file as it is on disk.
-	if (NeoHooks::config_saving) {
+	// tarragon: only the keys this process changed are written, into the file as it is on disk.
+	if (TarragonHooks::config_saving) {
 		String text = config->encode_to_text();
-		if (NeoHooks::config_saving("res://export_presets.cfg", text)) {
+		if (TarragonHooks::config_saving("res://export_presets.cfg", text)) {
 			Ref<FileAccess> file = FileAccess::open("res://export_presets.cfg", FileAccess::WRITE);
 			if (file.is_valid()) {
 				file->store_string(text);
@@ -282,7 +282,7 @@ void EditorExport::_notification(int p_what) {
 	}
 }
 
-void EditorExport::neo_reload_from_disk() {
+void EditorExport::tarragon_reload_from_disk() {
 	save_timer->stop();
 	export_presets.clear();
 	runnable_presets.clear();
@@ -291,14 +291,14 @@ void EditorExport::neo_reload_from_disk() {
 	emit_presets_runnable_changed();
 }
 
-void EditorExport::neo_save_now() {
+void EditorExport::tarragon_save_now() {
 	save_timer->stop();
 	_save();
 }
 
 void EditorExport::load_config() {
-	if (NeoHooks::config_loading) {
-		NeoHooks::config_loading("res://export_presets.cfg");
+	if (TarragonHooks::config_loading) {
+		TarragonHooks::config_loading("res://export_presets.cfg");
 	}
 	Ref<ConfigFile> config;
 	config.instantiate();

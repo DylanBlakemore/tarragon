@@ -37,8 +37,8 @@
 #include "core/io/file_access_encrypted.h"
 #include "core/io/file_access_pack.h"
 #include "core/io/marshalls.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_uid.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/os/time.h"
@@ -53,7 +53,7 @@ Ref<FileAccess> FileAccess::create(AccessType p_access) {
 }
 
 bool FileAccess::exists(const String &p_name) {
-	NeoInputs::note(NeoInputs::FILE_PROBED, p_name);
+	TarragonInputs::note(TarragonInputs::FILE_PROBED, p_name);
 	if (PackedData::get_singleton() && !PackedData::get_singleton()->is_disabled() && PackedData::get_singleton()->has_path(p_name)) {
 		return true;
 	}
@@ -160,7 +160,7 @@ Error FileAccess::reopen(const String &p_path, int p_mode_flags) {
 }
 
 Ref<FileAccess> FileAccess::open(const String &p_path, int p_mode_flags, Error *r_error) {
-	NeoInputs::note((p_mode_flags & WRITE) ? NeoInputs::FILE_WRITTEN : NeoInputs::FILE_READ, p_path);
+	TarragonInputs::note((p_mode_flags & WRITE) ? TarragonInputs::FILE_WRITTEN : TarragonInputs::FILE_READ, p_path);
 
 	//try packed data first
 
@@ -272,8 +272,8 @@ String FileAccess::fix_path(const String &p_path) const {
 					}
 				}
 
-				if (unlikely(NeoHooks::file_view)) { // neo: this process looks at another tree.
-					const String *shown = NeoHooks::file_view->getptr(r_path);
+				if (unlikely(TarragonHooks::file_view)) { // tarragon: this process looks at another tree.
+					const String *shown = TarragonHooks::file_view->getptr(r_path);
 					if (shown) {
 						return *shown;
 					}
@@ -302,8 +302,8 @@ String FileAccess::fix_path(const String &p_path) const {
 			return r_path;
 		} break;
 		case ACCESS_FILESYSTEM: {
-			if (unlikely(NeoHooks::file_view)) {
-				const String *shown = NeoHooks::file_view->getptr(r_path);
+			if (unlikely(TarragonHooks::file_view)) {
+				const String *shown = TarragonHooks::file_view->getptr(r_path);
 				if (shown) {
 					return *shown;
 				}

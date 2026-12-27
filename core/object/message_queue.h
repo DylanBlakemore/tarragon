@@ -75,10 +75,10 @@ private:
 	uint32_t max_pages = 0;
 	uint32_t pages_used = 0;
 	bool flushing = false;
-	// neo: where flush() is. The messages before this point are already gone.
+	// tarragon: where flush() is. The messages before this point are already gone.
 	uint32_t flush_page = 0;
 	uint32_t flush_offset = 0;
-	uint64_t refused = 0; // neo: calls that found the queue full since the last flush.
+	uint64_t refused = 0; // tarragon: calls that found the queue full since the last flush.
 
 #ifdef DEV_ENABLED
 	bool is_current_thread_override = false;

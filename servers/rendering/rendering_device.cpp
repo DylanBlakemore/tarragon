@@ -33,7 +33,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
@@ -8851,9 +8851,9 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
 	if (is_main_instance && project_pipeline_cache_enable) {
 		// Only the instance that is not a local device and is also the singleton is allowed to manage a pipeline cache.
-		// neo: runs have a user:// of their own each and share one pipeline cache.
+		// tarragon: runs have a user:// of their own each and share one pipeline cache.
 		pipeline_cache_file_path = vformat("%s/pipelines.%s.%s",
-				NeoHooks::cache_dir.is_empty() ? String("user://vulkan") : NeoHooks::cache_dir.path_join("vulkan"),
+				TarragonHooks::cache_dir.is_empty() ? String("user://vulkan") : TarragonHooks::cache_dir.path_join("vulkan"),
 				OS::get_singleton()->get_current_rendering_method(),
 				device.name.validate_filename().replace_char(' ', '_').to_lower());
 		if (Engine::get_singleton()->is_editor_hint()) {

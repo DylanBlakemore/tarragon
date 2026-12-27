@@ -66,7 +66,7 @@ void CallQueue::_add_page() {
 	pages_used++;
 }
 
-// neo: notes a call that has no room. The contents of the queue are listed for the
+// tarragon: notes a call that has no room. The contents of the queue are listed for the
 // first one only, since a full queue tends to refuse a great many.
 bool CallQueue::_refuse() {
 	if (refused++ > 0) {
@@ -370,7 +370,7 @@ void CallQueue::clear() {
 	UNLOCK_MUTEX;
 }
 
-// neo: the ten most frequent.
+// tarragon: the ten most frequent.
 template <typename K>
 static void _print_counts(const char *p_kind, const HashMap<K, int> &p_counts) {
 	Vector<Pair<int, String>> sorted;
@@ -386,7 +386,7 @@ static void _print_counts(const char *p_kind, const HashMap<K, int> &p_counts) {
 	}
 }
 
-// neo: this counts the messages and leaves them as they are. They are still to be called.
+// tarragon: this counts the messages and leaves them as they are. They are still to be called.
 void CallQueue::statistics() {
 	LOCK_MUTEX;
 	HashMap<StringName, int> set_count;
@@ -526,7 +526,7 @@ void MessageQueue::set_thread_singleton_override(CallQueue *p_thread_singleton) 
 
 MessageQueue::MessageQueue() :
 		CallQueue(nullptr,
-				// neo: 32 by default in Godot. Memory is taken as the queue fills.
+				// tarragon: 32 by default in Godot. Memory is taken as the queue fills.
 				uint32_t(CLAMP(int64_t(GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "memory/limits/message_queue/max_size_mb", PROPERTY_HINT_RANGE, "1,512,1,or_greater"), 256)), int64_t(1), int64_t(1024 * 1024)) * 1024 * 1024 / PAGE_SIZE_BYTES),
 				"Try increasing 'memory/limits/message_queue/max_size_mb' in project settings.") {
 	ERR_FAIL_COND_MSG(main_singleton != nullptr, "A MessageQueue singleton already exists.");

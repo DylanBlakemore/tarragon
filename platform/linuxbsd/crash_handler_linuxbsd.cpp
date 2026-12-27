@@ -32,7 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/script_language.h"
 #include "core/os/main_loop.h"
 #include "core/os/os.h"
@@ -213,8 +213,8 @@ static String find_debugsymbols(const String &p_exec_path) {
 }
 
 static void handle_crash(int sig) {
-	if (NeoHooks::crashed) {
-		NeoHooks::crashed(uint32_t(sig)); // neo
+	if (TarragonHooks::crashed) {
+		TarragonHooks::crashed(uint32_t(sig)); // tarragon
 	}
 	signal(SIGSEGV, SIG_DFL);
 	signal(SIGFPE, SIG_DFL);

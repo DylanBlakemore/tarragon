@@ -32,9 +32,9 @@
 
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
-#include "core/io/neo_hooks.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "editor/editor_interface.h"
@@ -1456,10 +1456,10 @@ Node *ResourceImporterScene::_replace_node_with_type_and_script(Node *p_node, St
 	return p_node;
 }
 
-// neo: a scene keeps a reference to such a material. What is in it does not matter to the import.
+// tarragon: a scene keeps a reference to such a material. What is in it does not matter to the import.
 static Ref<Material> _load_referred_material(const String &p_path, ResourceFormatLoader::CacheMode p_cache_mode = ResourceFormatLoader::CACHE_MODE_REUSE) {
-	NeoInputs::note(NeoInputs::RESOURCE_REFERRED, p_path);
-	NeoInputsHeld inputs_held;
+	TarragonInputs::note(TarragonInputs::RESOURCE_REFERRED, p_path);
+	TarragonInputsHeld inputs_held;
 	return ResourceLoader::load(p_path, "", p_cache_mode);
 }
 
@@ -3594,7 +3594,7 @@ void ResourceImporterScene::add_scene_importer(Ref<EditorSceneFormatImporter> p_
 	}
 }
 
-// neo: importers and import plugins that a project or an extension adds.
+// tarragon: importers and import plugins that a project or an extension adds.
 bool ResourceImporterScene::is_custom_code(const Object *p_object) {
 	const StringName name = p_object->get_class_name();
 	if (p_object->get_script_instance()) {

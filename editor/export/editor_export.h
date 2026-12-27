@@ -93,10 +93,10 @@ public:
 	Ref<EditorExportPreset> get_runnable_preset_for_platform(const Ref<EditorExportPlatform> &p_for_platform) const;
 
 	void load_config();
-	// neo: drops the presets in memory and reads export_presets.cfg again.
-	void neo_reload_from_disk();
-	// neo: writes export_presets.cfg now, in place of the delayed save.
-	void neo_save_now();
+	// tarragon: drops the presets in memory and reads export_presets.cfg again.
+	void tarragon_reload_from_disk();
+	// tarragon: writes export_presets.cfg now, in place of the delayed save.
+	void tarragon_save_now();
 	void update_export_presets();
 	bool poll_export_platforms();
 	bool has_preset_with_name(const String &p_name, int p_exclude_index = -1) const;

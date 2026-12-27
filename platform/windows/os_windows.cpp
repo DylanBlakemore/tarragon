@@ -39,7 +39,7 @@
 #include "core/config/engine.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
-#include "core/io/neo_hooks.h"
+#include "core/io/tarragon_hooks.h"
 #include "core/os/main_loop.h"
 #include "core/profiling/profiling.h"
 #include "core/version_generated.gen.h"
@@ -248,8 +248,8 @@ BOOL WINAPI HandlerRoutine(_In_ DWORD dwCtrlType) {
 }
 
 void OS_Windows::alert(const String &p_alert, const String &p_title) {
-	if (NeoHooks::unattended) {
-		::print_error(p_title + ": " + p_alert); // neo: nobody is there to close a message box.
+	if (TarragonHooks::unattended) {
+		::print_error(p_title + ": " + p_alert); // tarragon: nobody is there to close a message box.
 		return;
 	}
 	MessageBoxW(nullptr, (LPCWSTR)(p_alert.utf16().get_data()), (LPCWSTR)(p_title.utf16().get_data()), MB_OK | MB_ICONEXCLAMATION | MB_TASKMODAL);
@@ -1394,7 +1394,7 @@ Dictionary OS_Windows::execute_with_pipe(const String &p_path, const List<String
 
 	BOOL started = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, true, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	if (!started && (creation_flags & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED) {
-		creation_flags &= ~CREATE_BREAKAWAY_FROM_JOB; // neo: as in execute().
+		creation_flags &= ~CREATE_BREAKAWAY_FROM_JOB; // tarragon: as in execute().
 		started = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, true, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	}
 	if (!started) {
@@ -1515,7 +1515,7 @@ Error OS_Windows::execute(const String &p_path, const List<String> &p_arguments,
 
 	int ret = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, inherit_handles, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	if (!ret && (creation_flags & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED) {
-		// neo: the job this process is in lets nothing out of it. A process with no console takes this path too.
+		// tarragon: the job this process is in lets nothing out of it. A process with no console takes this path too.
 		creation_flags &= ~CREATE_BREAKAWAY_FROM_JOB;
 		ret = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, inherit_handles, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	}
@@ -1629,7 +1629,7 @@ Error OS_Windows::create_process(const String &p_path, const List<String> &p_arg
 
 	int ret = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, false, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	if (!ret && (creation_flags & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED) {
-		// neo: the job this process is in lets nothing out of it. A process with no console takes this path too.
+		// tarragon: the job this process is in lets nothing out of it. A process with no console takes this path too.
 		creation_flags &= ~CREATE_BREAKAWAY_FROM_JOB;
 		ret = CreateProcessW(nullptr, (LPWSTR)(command.utf16().ptrw()), nullptr, nullptr, false, creation_flags, nullptr, (LPWSTR)current_dir_name.ptr(), si_w, &pi.pi);
 	}
@@ -2561,8 +2561,8 @@ String OS_Windows::get_system_dir(SystemDir p_dir, bool p_shared_storage) const 
 }
 
 String OS_Windows::get_user_data_dir(const String &p_user_dir) const {
-	if (!NeoHooks::user_dir.is_empty()) {
-		return NeoHooks::user_dir; // neo: a run with a user:// of its own.
+	if (!TarragonHooks::user_dir.is_empty()) {
+		return TarragonHooks::user_dir; // tarragon: a run with a user:// of its own.
 	}
 	return get_data_path().path_join(p_user_dir).replace_char('\\', '/');
 }
